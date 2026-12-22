@@ -1,0 +1,675 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FileUp,
+  Image as ImageIcon,
+  Lock,
+  MessageSquareText,
+  Moon,
+  QrCode,
+  Radio,
+  Sun,
+  Zap
+} from 'lucide-react';
+import {
+  deleteTransferItem,
+  fetchServerInfo,
+  pushToNativePeer,
+  sendTextClip,
+  updateHostSettings,
+  uploadFilesWithProgress,
+  verifyPairingPin,
+  type ServerInfoResponse,
+  type SharedFileItem,
+  type TextClipItem,
+  type UploadProgressEvent
+} from './lib/api';
+import {
+  detectClientPlatform,
+  formatBytes,
+  getDefaultDeviceLabel
+} from './lib/format';
+import {
+  isCapacitorNative,
+  scanNativePeers,
+  startNativeHost,
+  stopNativeHost
+} from './lib/nativeBridge';
+import { PairingDock } from './components/PairingDock';
+import { RadarPanel, type SelectedTarget } from './components/RadarPanel';
+import { TransferStage } from './components/TransferStage';
+import { WaClipboardCard } from './components/WaClipboardCard';
+
+function getStoredColorScheme(): 'light dark' | 'light' | 'dark' {
+  try {
+    const val = localStorage.getItem('tactiledrop-color-scheme');
+    if (val === 'light' || val === 'dark') return val;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'light dark';
+}
+
+export function App() {
+  const [baseUrl, setBaseUrl] = useState<string>(() => {
+    if (isCapacitorNative()) {
+      return localStorage.getItem('tactiledrop-hub-url') || 'http://192.168.1.10:4747';
+    }
+    return window.location.origin;
+  });
+
+  const [token, setToken] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem('tactiledrop-token');
+    } catch {
+      return null;
+    }
+  });
+
+  const [myName, setMyName] = useState<string>(() => {
+    try {
+      return localStorage.getItem('tactiledrop-device-name') || getDefaultDeviceLabel();
+    } catch {
+      return getDefaultDeviceLabel();
+    }
+  });
+
+  const [clientId] = useState<string>(() => {
+    try {
+      const existing = sessionStorage.getItem('tactiledrop-client-id');
+      if (existing) return existing;
+      const fresh = crypto.randomUUID?.() ?? `peer-${Date.now()}`;
+      sessionStorage.setItem('tactiledrop-client-id', fresh);
+      return fresh;
+    } catch {
+      return `peer-${Date.now()}`;
+    }
+  });
+
+  const [serverInfo, setServerInfo] = useState<ServerInfoResponse | null>(null);
+  const [files, setFiles] = useState<SharedFileItem[]>([]);
+  const [clips, setClips] = useState<TextClipItem[]>([]);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressEvent | null>(null);
+  const [sendingText, setSendingText] = useState(false);
+  const [toasts, setToasts] = useState<Array<{ id: string; text: string }>>([]);
+  const [colorScheme, setColorScheme] = useState<'light dark' | 'light' | 'dark'>(
+    getStoredColorScheme
+  );
+
+  const [nativeRunning, setNativeRunning] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [hubUrlInput, setHubUrlInput] = useState(baseUrl);
+  const [selectedTarget, setSelectedTarget] = useState<SelectedTarget>({
+    kind: 'hub',
+    id: 'hub',
+    name: 'Semua Perangkat (Hub Bersama)'
+  });
+
+  const pinDialogRef = useRef<HTMLDialogElement>(null);
+  const connectDialogRef = useRef<HTMLDialogElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const mediaInputRef = useRef<HTMLInputElement>(null);
+  const isNative = useMemo(() => isCapacitorNative(), []);
+
+  const notify = useCallback((text: string) => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setToasts((prev) => [...prev.slice(-2), { id, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3200);
+  }, []);
+
+  // Sync <meta name="color-scheme">
+  useEffect(() => {
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.setAttribute('content', colorScheme);
+    try {
+      if (colorScheme === 'light dark') {
+        localStorage.removeItem('tactiledrop-color-scheme');
+      } else {
+        localStorage.setItem('tactiledrop-color-scheme', colorScheme);
+      }
+    } catch {
+      // Ignore storage error
+    }
+  }, [colorScheme]);
+
+  const loadHub = useCallback(async () => {
+    try {
+      const info = await fetchServerInfo(baseUrl, token);
+      if (info.hostToken && !token) {
+        setToken(info.hostToken);
+        try {
+          sessionStorage.setItem('tactiledrop-token', info.hostToken);
+        } catch {
+          // Ignore
+        }
+      }
+      setServerInfo(info);
+      setFiles(info.files);
+      setClips(info.textClips);
+
+      if (info.isHost) {
+        setMyName(info.deviceName);
+      }
+
+      if (!info.isHost && info.requirePin && !token) {
+        const urlPin = new URLSearchParams(window.location.search).get('pin');
+        if (urlPin) {
+          try {
+            const verified = await verifyPairingPin(
+              baseUrl,
+              urlPin,
+              myName,
+              detectClientPlatform()
+            );
+            setToken(verified.token);
+            sessionStorage.setItem('tactiledrop-token', verified.token);
+            window.history.replaceState({}, '', window.location.pathname);
+            notify('Terhubung otomatis lewat QR Code!');
+            return;
+          } catch {
+            // Fall back to manual PIN dialog
+          }
+        }
+        if (pinDialogRef.current && !pinDialogRef.current.open) {
+          pinDialogRef.current.showModal();
+        }
+      }
+    } catch (err) {
+      if (isNative) {
+        const peers = await scanNativePeers();
+        if (peers.length > 0) {
+          setServerInfo((prev) =>
+            prev
+              ? { ...prev, radarPeers: peers }
+              : {
+                  protocol: 'tactiledrop/1',
+                  deviceId: clientId,
+                  deviceName: myName,
+                  port: 4747,
+                  isHost: false,
+                  requirePin: false,
+                  lanAddresses: [],
+                  primaryJoinUrl: baseUrl,
+                  maxFileSizeMb: 4096,
+                  radarPeers: peers,
+                  webPeers: [],
+                  files: [],
+                  textClips: []
+                }
+          );
+        }
+      } else {
+        notify(err instanceof Error ? err.message : 'Gagal terhubung ke server lokal.');
+      }
+    }
+  }, [baseUrl, clientId, isNative, myName, notify, token]);
+
+  useEffect(() => {
+    loadHub();
+  }, [loadHub]);
+
+  // WebSocket real-time state sync
+  useEffect(() => {
+    if (!serverInfo) return;
+    if (!serverInfo.isHost && serverInfo.requirePin && !token) return;
+
+    const wsProtocol = baseUrl.startsWith('https') ? 'wss' : 'ws';
+    const hostPart = baseUrl.replace(/^https?:\/\//, '');
+    const params = new URLSearchParams({
+      clientId,
+      name: myName,
+      platform: detectClientPlatform()
+    });
+    if (token) params.set('token', token);
+
+    const ws = new WebSocket(`${wsProtocol}://${hostPart}/ws?${params.toString()}`);
+
+    ws.onopen = () => setWsConnected(true);
+    ws.onclose = () => setWsConnected(false);
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data) as { event: string; payload: any };
+        if (msg.event === 'state_sync') {
+          setServerInfo((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  radarPeers: msg.payload.radarPeers ?? prev.radarPeers,
+                  webPeers: msg.payload.webPeers ?? prev.webPeers
+                }
+              : prev
+          );
+          setFiles(msg.payload.files ?? []);
+          setClips(msg.payload.textClips ?? []);
+        } else if (msg.event === 'files_added') {
+          const added = (msg.payload.files ?? []) as SharedFileItem[];
+          if (added.length > 0 && added[0].senderId !== clientId) {
+            notify(
+              `${added[0].senderName} mengirim ${added.length} file (${formatBytes(
+                added.reduce((acc, f) => acc + f.size, 0)
+              )})`
+            );
+          }
+        } else if (msg.event === 'text_added') {
+          const clip = msg.payload as TextClipItem;
+          if (clip.senderId !== clientId) {
+            notify(`Teks WA baru dari ${clip.senderName}`);
+          }
+        } else if (msg.event === 'settings_changed') {
+          setServerInfo((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  requirePin: msg.payload.requirePin,
+                  deviceName: msg.payload.deviceName
+                }
+              : prev
+          );
+        }
+      } catch {
+        // Ignore malformed ws event
+      }
+    };
+
+    return () => {
+      ws.close();
+    };
+  }, [baseUrl, clientId, myName, notify, serverInfo?.isHost, serverInfo?.requirePin, token]);
+
+  async function handlePinSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setPinError('');
+    try {
+      const res = await verifyPairingPin(baseUrl, pinInput, myName, detectClientPlatform());
+      setToken(res.token);
+      sessionStorage.setItem('tactiledrop-token', res.token);
+      pinDialogRef.current?.close();
+      setPinInput('');
+      notify('Perangkat berhasil dipasangkan!');
+      await loadHub();
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : 'PIN tidak cocok.');
+    }
+  }
+
+  async function handleUploadFiles(picked: File[]) {
+    setUploading(true);
+    setUploadProgress({ loaded: 0, total: 100, percent: 0, speedBps: 0 });
+    try {
+      const targetUrl =
+        selectedTarget.kind === 'native-peer' && selectedTarget.url
+          ? selectedTarget.url
+          : baseUrl;
+
+      await uploadFilesWithProgress({
+        baseUrl: targetUrl,
+        token: targetUrl === baseUrl ? token : null,
+        files: picked,
+        senderName: myName,
+        senderId: clientId,
+        targetPeerId: selectedTarget.kind === 'web-peer' ? selectedTarget.id : undefined,
+        targetPeerName: selectedTarget.kind === 'web-peer' ? selectedTarget.name : undefined,
+        onProgress: setUploadProgress
+      });
+      notify(`${picked.length} file berhasil dikirim.`);
+      await loadHub();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal mengirim file.');
+    } finally {
+      setUploading(false);
+      setUploadProgress(null);
+    }
+  }
+
+  async function handleSendText(text: string) {
+    setSendingText(true);
+    try {
+      if (selectedTarget.kind === 'native-peer' && selectedTarget.url) {
+        if (serverInfo?.isHost) {
+          await pushToNativePeer({
+            baseUrl,
+            peerUrl: selectedTarget.url,
+            text,
+            senderName: myName
+          });
+        } else {
+          await sendTextClip({
+            baseUrl: selectedTarget.url,
+            token: null,
+            text,
+            senderName: myName,
+            senderId: clientId
+          });
+        }
+      } else {
+        await sendTextClip({
+          baseUrl,
+          token,
+          text,
+          senderName: myName,
+          senderId: clientId,
+          targetPeerId: selectedTarget.kind === 'web-peer' ? selectedTarget.id : undefined
+        });
+      }
+      notify('Teks WA berhasil dikirim.');
+      await loadHub();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal mengirim teks.');
+    } finally {
+      setSendingText(false);
+    }
+  }
+
+  async function handleDeleteFile(id: string) {
+    try {
+      await deleteTransferItem(baseUrl, token, 'file', id);
+      setFiles((prev) => prev.filter((f) => f.id !== id));
+    } catch {
+      notify('Gagal menghapus file.');
+    }
+  }
+
+  async function handleDeleteClip(id: string) {
+    try {
+      await deleteTransferItem(baseUrl, token, 'text', id);
+      setClips((prev) => prev.filter((c) => c.id !== id));
+    } catch {
+      notify('Gagal menghapus teks.');
+    }
+  }
+
+  async function handleTogglePinLock() {
+    if (!serverInfo?.isHost) return;
+    try {
+      const updated = await updateHostSettings(baseUrl, {
+        requirePin: !serverInfo.requirePin
+      });
+      setServerInfo((prev) => (prev ? { ...prev, requirePin: updated.requirePin } : prev));
+      notify(updated.requirePin ? 'Kunci PIN diaktifkan.' : 'Kunci PIN dimatikan.');
+    } catch {
+      notify('Gagal mengubah status PIN.');
+    }
+  }
+
+  async function handleToggleNativeHost() {
+    if (nativeRunning) {
+      await stopNativeHost();
+      setNativeRunning(false);
+      notify('Receiver offline HP dimatikan.');
+      return;
+    }
+    const status = await startNativeHost(myName);
+    if (status?.running) {
+      setNativeRunning(true);
+      const localHub = `http://127.0.0.1:${status.port}`;
+      setBaseUrl(localHub);
+      notify(`Receiver HP aktif di ${status.localIp}:${status.port}`);
+    } else {
+      notify('Plugin native hanya berjalan di Android APK.');
+    }
+  }
+
+  function handleCycleTheme() {
+    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+    const currentlyDark =
+      colorScheme === 'dark' || (colorScheme === 'light dark' && prefersDark);
+    const target = currentlyDark ? 'light' : 'dark';
+    const systemMatches = (target === 'dark') === prefersDark;
+    setColorScheme(systemMatches ? 'light dark' : target);
+  }
+
+  function handleConnectSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = hubUrlInput.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/.+/.test(trimmed)) return;
+    setBaseUrl(trimmed);
+    setToken(null);
+    localStorage.setItem('tactiledrop-hub-url', trimmed);
+    connectDialogRef.current?.close();
+    notify(`Menghubungkan ke ${trimmed}`);
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand-lockup">
+          <div className="brand-mark" aria-hidden="true">
+            <Zap size={20} />
+          </div>
+          <div>
+            <h1 className="brand-title">TactileDrop</h1>
+            <p className="brand-subtitle">Transfer Offline Cepat • File, Media & Teks WA</p>
+          </div>
+        </div>
+
+        <div className="topbar-controls">
+          <span className={`pill-badge ${wsConnected ? 'live' : ''}`}>
+            <span className="status-dot" aria-hidden="true" />
+            {wsConnected ? 'Terhubung Lokal' : 'Menghubungkan'}
+          </span>
+
+          <button
+            type="button"
+            className="btn"
+            onClick={() => connectDialogRef.current?.showModal()}
+          >
+            <Radio size={15} aria-hidden="true" />
+            Ganti Hub / Nama
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={handleCycleTheme}
+            aria-label="Ubah tema terang atau gelap"
+          >
+            {colorScheme === 'dark' ? (
+              <Sun size={17} aria-hidden="true" />
+            ) : (
+              <Moon size={17} aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      </header>
+
+      <main className="studio-grid">
+        <div className="stack-col">
+          <RadarPanel
+            myDeviceName={myName}
+            hostName={serverInfo?.deviceName ?? 'TactileDrop Hub'}
+            isHost={Boolean(serverInfo?.isHost)}
+            isNativeApp={isNative}
+            nativeRunning={nativeRunning}
+            radarPeers={serverInfo?.radarPeers ?? []}
+            webPeers={serverInfo?.webPeers ?? []}
+            selectedTarget={selectedTarget}
+            onSelectTarget={setSelectedTarget}
+            onRefresh={loadHub}
+            onToggleNativeHost={handleToggleNativeHost}
+            onOpenConnectDialog={() => connectDialogRef.current?.showModal()}
+          />
+
+          <PairingDock
+            lanAddresses={serverInfo?.lanAddresses ?? []}
+            pairingPin={serverInfo?.pairingPin}
+            requirePin={Boolean(serverInfo?.requirePin)}
+            isHost={Boolean(serverInfo?.isHost)}
+            onTogglePinLock={handleTogglePinLock}
+            onNotify={notify}
+          />
+        </div>
+
+        <div className="stack-col">
+          <TransferStage
+            files={files}
+            targetName={selectedTarget.name}
+            uploadProgress={uploadProgress}
+            uploading={uploading}
+            baseUrl={baseUrl}
+            token={token}
+            onUploadFiles={handleUploadFiles}
+            onDeleteFile={handleDeleteFile}
+            fileInputRef={fileInputRef}
+            mediaInputRef={mediaInputRef}
+          />
+
+          <WaClipboardCard
+            clips={clips}
+            targetName={selectedTarget.name}
+            sending={sendingText}
+            onSendText={handleSendText}
+            onDeleteClip={handleDeleteClip}
+            onNotify={notify}
+          />
+        </div>
+      </main>
+
+      {/* Mobile Thumb-Zone Action Bar */}
+      <nav className="mobile-thumb-bar" aria-label="Aksi cepat perangkat seluler">
+        <button
+          type="button"
+          className="thumb-btn primary"
+          onClick={() => mediaInputRef.current?.click()}
+        >
+          <ImageIcon size={18} aria-hidden="true" />
+          <span>Media</span>
+        </button>
+        <button
+          type="button"
+          className="thumb-btn"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <FileUp size={18} aria-hidden="true" />
+          <span>File</span>
+        </button>
+        <button
+          type="button"
+          className="thumb-btn"
+          onClick={() =>
+            document
+              .getElementById('wa-clipboard-section')
+              ?.scrollIntoView({ behavior: 'smooth' })
+          }
+        >
+          <MessageSquareText size={18} aria-hidden="true" />
+          <span>Teks WA</span>
+        </button>
+        <button
+          type="button"
+          className="thumb-btn"
+          onClick={() =>
+            document.getElementById('qr-heading')?.scrollIntoView({ behavior: 'smooth' })
+          }
+        >
+          <QrCode size={18} aria-hidden="true" />
+          <span>QR / PIN</span>
+        </button>
+      </nav>
+
+      {/* PIN Verification Native Modal */}
+      <dialog ref={pinDialogRef} className="tactile-dialog" aria-labelledby="pin-dialog-title">
+        <h2 id="pin-dialog-title" className="dialog-title">
+          <Lock size={18} style={{ verticalAlign: 'text-bottom', marginRight: '6px' }} aria-hidden="true" />
+          Masukkan PIN Pairing
+        </h2>
+        <p className="panel-kicker">
+          Ketik 6-digit PIN yang tampil di layar Desktop Hub (atau scan ulang QR Code).
+        </p>
+        <form onSubmit={handlePinSubmit}>
+          <input
+            type="text"
+            inputMode="numeric"
+            autoFocus
+            className="dialog-input mono"
+            placeholder="Contoh: 482910"
+            value={pinInput}
+            onChange={(e) => setPinInput(e.target.value)}
+            maxLength={12}
+            aria-label="PIN Pairing 6 digit"
+          />
+          {pinError && (
+            <p style={{ color: 'var(--danger)', fontSize: '0.82rem', margin: '4px 0' }}>
+              {pinError}
+            </p>
+          )}
+          <div className="dialog-actions">
+            <button type="submit" className="btn btn-primary">
+              Hubungkan
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      {/* Device Name & Hub Switcher Native Modal */}
+      <dialog
+        ref={connectDialogRef}
+        className="tactile-dialog"
+        aria-labelledby="connect-dialog-title"
+        onClose={() => {
+          if (connectDialogRef.current) connectDialogRef.current.returnValue = '';
+        }}
+      >
+        <h2 id="connect-dialog-title" className="dialog-title">
+          Identitas & Alamat Hub
+        </h2>
+        <form onSubmit={handleConnectSubmit}>
+          <label htmlFor="device-name-input" className="panel-kicker">
+            Nama Perangkat Ini
+          </label>
+          <input
+            id="device-name-input"
+            type="text"
+            className="dialog-input"
+            value={myName}
+            onChange={(e) => {
+              setMyName(e.target.value);
+              try {
+                localStorage.setItem('tactiledrop-device-name', e.target.value);
+              } catch {
+                // Ignore
+              }
+            }}
+            maxLength={64}
+          />
+
+          <label htmlFor="hub-url-input" className="panel-kicker">
+            Alamat Server Lokal (Khusus mode manual / APK)
+          </label>
+          <input
+            id="hub-url-input"
+            type="url"
+            className="dialog-input mono"
+            value={hubUrlInput}
+            onChange={(e) => setHubUrlInput(e.target.value)}
+          />
+
+          <div className="dialog-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => connectDialogRef.current?.close()}
+            >
+              Tutup
+            </button>
+            <button type="submit" className="btn btn-primary">
+              Simpan & Sambungkan
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      {/* Toast Live Region */}
+      <div className="toast-region" role="region" aria-label="Notifikasi" aria-live="polite">
+        {toasts.map((toast) => (
+          <div key={toast.id} className="toast-item">
+            <span>{toast.text}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

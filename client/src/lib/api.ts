@@ -1,0 +1,248 @@
+export interface LanAddress {
+  address: string;
+  interfaceName: string;
+  url: string;
+  joinUrl: string;
+}
+
+export interface RadarPeer {
+  deviceId: string;
+  name: string;
+  platform: 'desktop' | 'android' | 'ios' | 'web';
+  address: string;
+  port: number;
+  url: string;
+  lastSeen?: number;
+}
+
+export interface WebPeer {
+  id: string;
+  name: string;
+  platform: 'android' | 'ios' | 'desktop' | 'web';
+  ip: string;
+  joinedAt: number;
+}
+
+export interface SharedFileItem {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  direction: 'incoming' | 'outgoing' | 'relay';
+  senderName: string;
+  senderId: string;
+  targetPeerId?: string;
+  targetPeerName?: string;
+  createdAt: number;
+  downloadUrl: string;
+}
+
+export interface TextClipItem {
+  id: string;
+  text: string;
+  links: string[];
+  senderName: string;
+  senderId: string;
+  targetPeerId?: string;
+  createdAt: number;
+}
+
+export interface ServerInfoResponse {
+  protocol: string;
+  deviceId: string;
+  deviceName: string;
+  port: number;
+  isHost: boolean;
+  requirePin: boolean;
+  pairingPin?: string;
+  hostToken?: string;
+  lanAddresses: LanAddress[];
+  primaryJoinUrl: string;
+  maxFileSizeMb: number;
+  radarPeers: RadarPeer[];
+  webPeers: WebPeer[];
+  files: SharedFileItem[];
+  textClips: TextClipItem[];
+}
+
+export interface UploadProgressEvent {
+  loaded: number;
+  total: number;
+  percent: number;
+  speedBps: number;
+}
+
+export function buildHeaders(token: string | null, extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+export async function fetchServerInfo(baseUrl: string, token: string | null): Promise<ServerInfoResponse> {
+  const res = await fetch(`${baseUrl}/api/info`, {
+    headers: buildHeaders(token)
+  });
+  if (!res.ok) {
+    throw new Error(`Gagal terhubung ke server (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function verifyPairingPin(
+  baseUrl: string,
+  pin: string,
+  deviceName: string,
+  platform: string
+): Promise<{ authorized: boolean; clientId: string; token: string }> {
+  const res = await fetch(`${baseUrl}/api/pair/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin, deviceName, platform })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'PIN pairing salah.');
+  }
+  return data;
+}
+
+export async function updateHostSettings(
+  baseUrl: string,
+  patch: { requirePin?: boolean; deviceName?: string }
+): Promise<{ requirePin: boolean; deviceName: string }> {
+  const res = await fetch(`${baseUrl}/api/settings`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memperbarui pengaturan.');
+  }
+  return data;
+}
+
+export function uploadFilesWithProgress(params: {
+  baseUrl: string;
+  token: string | null;
+  files: File[];
+  senderName: string;
+  senderId: string;
+  targetPeerId?: string;
+  targetPeerName?: string;
+  onProgress: (ev: UploadProgressEvent) => void;
+}): Promise<{ uploaded: SharedFileItem[] }> {
+  return new Promise((resolve, reject) => {
+    const query = new URLSearchParams({
+      senderName: params.senderName,
+      senderId: params.senderId
+    });
+    if (params.targetPeerId) query.set('targetPeerId', params.targetPeerId);
+    if (params.targetPeerName) query.set('targetPeerName', params.targetPeerName);
+
+    const form = new FormData();
+    for (const file of params.files) {
+      form.append('file', file, file.name);
+    }
+
+    const xhr = new XMLHttpRequest();
+    const startedAt = Date.now();
+    xhr.open('POST', `${params.baseUrl}/api/upload?${query.toString()}`);
+    if (params.token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${params.token}`);
+    }
+
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable) return;
+      const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
+      params.onProgress({
+        loaded: e.loaded,
+        total: e.total,
+        percent: Math.min(100, Math.round((e.loaded / e.total) * 100)),
+        speedBps: Math.round(e.loaded / elapsedSec)
+      });
+    };
+
+    xhr.onload = () => {
+      try {
+        const parsed = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(parsed);
+        } else {
+          reject(new Error(parsed.error || `Gagal upload (${xhr.status})`));
+        }
+      } catch {
+        reject(new Error(`Respon upload tidak valid (${xhr.status})`));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('Koneksi terputus saat mengirim file.'));
+    xhr.send(form);
+  });
+}
+
+export async function sendTextClip(params: {
+  baseUrl: string;
+  token: string | null;
+  text: string;
+  senderName: string;
+  senderId: string;
+  targetPeerId?: string;
+}): Promise<{ clip: TextClipItem }> {
+  const res = await fetch(`${params.baseUrl}/api/text`, {
+    method: 'POST',
+    headers: buildHeaders(params.token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      text: params.text,
+      senderName: params.senderName,
+      senderId: params.senderId,
+      targetPeerId: params.targetPeerId
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal mengirim teks.');
+  }
+  return data;
+}
+
+export async function pushToNativePeer(params: {
+  baseUrl: string;
+  peerUrl: string;
+  fileId?: string;
+  text?: string;
+  senderName: string;
+}): Promise<void> {
+  const res = await fetch(`${params.baseUrl}/api/send-to-peer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      peerUrl: params.peerUrl,
+      fileId: params.fileId,
+      text: params.text,
+      senderName: params.senderName
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal mendorong ke peer tujuan.');
+  }
+}
+
+export async function deleteTransferItem(
+  baseUrl: string,
+  token: string | null,
+  kind: 'file' | 'text',
+  id: string
+): Promise<void> {
+  const endpoint = kind === 'file' ? `/api/transfers/${id}` : `/api/text/${id}`;
+  const res = await fetch(`${baseUrl}${endpoint}`, {
+    method: 'DELETE',
+    headers: buildHeaders(token)
+  });
+  if (!res.ok) {
+    throw new Error('Gagal menghapus item.');
+  }
+}

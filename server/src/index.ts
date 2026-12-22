@@ -1,0 +1,34 @@
+import { getLanAddresses, loadConfig } from './config.js';
+import { createServer } from './app.js';
+
+async function main() {
+  const config = loadConfig();
+  const ctx = await createServer(config, { enableDiscovery: true });
+
+  await ctx.app.listen({
+    port: config.port,
+    host: config.host
+  });
+
+  const lanAddresses = getLanAddresses(config.port);
+  console.log('\n==================================================');
+  console.log(`  TactileDrop Hub aktif — ${config.deviceName}`);
+  console.log('==================================================');
+  console.log(`  Desktop UI : http://localhost:${config.port}`);
+  if (lanAddresses.length > 0) {
+    for (const lan of lanAddresses) {
+      console.log(`  HP (${lan.interfaceName}) : ${lan.url}/?pin=${ctx.pairingPin}`);
+    }
+  } else {
+    console.log('  Belum ada jaringan Wi-Fi/Hotspot terdeteksi.');
+  }
+  console.log(`  PIN Pairing : ${ctx.pairingPin}`);
+  console.log(`  Folder Simpan : ${config.downloadDir}`);
+  console.log('  100% Offline Local Transfer — Ctrl+C untuk berhenti');
+  console.log('==================================================\n');
+}
+
+main().catch((err) => {
+  console.error('Gagal menjalankan server TactileDrop:', err);
+  process.exit(1);
+});

@@ -1,0 +1,60 @@
+:root {
+  color-scheme: light dark;
+
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Tactile Utility / Swiss Industrial Studio Palette */
+  --bg-canvas: light-dark(#F3F1EC, #141311);
+  --bg-surface: light-dark(#FAF9F6, #1D1B18);
+  --bg-inset: light-dark(#EAE6DD, #26231F);
+  --bg-hover: light-dark(#E3DEC9, #2E2A25);
+
+  --ink-primary: light-dark(#191816, #EDE9E0);
+  --ink-secondary: light-dark(#5B574F, #A8A297);
+  --ink-on-accent: #FAF9F6;
+
+  --border-stone: light-dark(#D6D0C4, #332F29);
+  --border-strong: light-dark(#B5AD9E, #4A443B);
+
+  --accent-primary: light-dark(#C8401B, #E56440);
+  --accent-primary-hover: light-dark(#AE3514, #EE7654);
+  --accent-signal: light-dark(#D94E28, #E86F4D);
+  --accent-soft: light-dark(#FBE9E3, #35211B);
+
+  --pine: light-dark(#245D44, #59A882);
+  --pine-soft: light-dark(#E4F1EA, #192E24);
+
+  --ochre: light-dark(#A66B0E, #E0A842);
+  --ochre-soft: light-dark(#FAF0DA, #302514);
+
+  --danger: light-dark(#B42318, #F06A60);
+  --danger-soft: light-dark(#FCE8E6, #351B19);
+
+  --shadow-card: light-dark(0 1px 2px rgb(25 24 22 / 0.05), 0 1px 2px rgb(0 0 0 / 0.35));
+  --shadow-float: light-dark(0 14px 34px rgb(25 24 22 / 0.14), 0 14px 34px rgb(0 0 0 / 0.55));
+
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --bg-canvas: Canvas;
+    --bg-surface: Canvas;
+    --bg-inset: Canvas;
+    --ink-primary: CanvasText;
+    --ink-secondary: GrayText;
+    --border-stone: CanvasText;
+    --accent-primary: Highlight;
+  }
+}

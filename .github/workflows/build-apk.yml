@@ -1,0 +1,52 @@
+name: Build TactileDrop Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build TactileDrop web bundle
+        run: npm run build --workspace=client
+
+      - name: Add Capacitor Android platform and copy native plugin
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          mkdir -p android/app/src/main/java/id/tactiledrop/app
+          cp native/android/TactileLocalTransferPlugin.java android/app/src/main/java/id/tactiledrop/app/TactileLocalTransferPlugin.java
+          node scripts/patch-android-manifest.mjs
+          npx cap sync android
+
+      - name: Build Debug APK (no local SDK required on user PC)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tactiledrop-android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

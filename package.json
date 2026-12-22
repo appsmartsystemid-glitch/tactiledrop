@@ -1,0 +1,20 @@
+{
+  "name": "tactiledrop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TactileDrop — Local-first offline file, media, and WA text transfer hub with Capacitor Android native bridge",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build --workspace=client && npm run build --workspace=server",
+    "start": "node server/dist/index.js",
+    "test": "npm test --workspace=server && npm test --workspace=client",
+    "cap:sync": "npm run build --workspace=client && npx cap sync android"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.2.0"
+  }
+}
