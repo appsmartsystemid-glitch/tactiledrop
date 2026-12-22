@@ -27,8 +27,22 @@ Proyek ini sudah dilengkapi plugin native Java (`native/android/TactileLocalTran
 
 1. Upload/push folder proyek ini ke repository GitHub Anda (bisa *private*).
 2. Buka tab **Actions** di GitHub → pilih workflow **Build TactileDrop Android APK** → klik **Run workflow** (otomatis jalan setiap `git push`).
-3. Setelah selesai (~2–3 menit), unduh artifact **`tactiledrop-android-apk`** yang berisi file `app-debug.apk`.
+3. Setelah selesai (~2–3 menit), unduh artifact **`TactileDrop-APK`** yang berisi `TactileDrop.apk` (dan `TactileDrop-release.apk` jika *signing secrets* sudah diatur).
 4. Di APK tersebut, Anda bisa menyalakan **Receiver HP (Offline)** agar dua HP bisa saling mendeteksi lewat radar UDP & bertukar file/teks WA secara langsung **tanpa laptop dan tanpa internet**.
+
+### Opsional: Mengaktifkan Build `TactileDrop-release.apk` (Signed & Lebih Ramping)
+Agar GitHub Actions menghasilkan versi *release* yang terkompresi (R8/ProGuard) dan ditandatangani secara aman tanpa menyimpan file `.jks` di repository:
+1. Buat keystore (sekali saja, di komputer mana pun yang punya `keytool`):
+   ```bash
+   keytool -genkey -v -keystore tactiledrop-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias tactiledrop
+   ```
+2. Konversi file `.jks` ke teks Base64 (di PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("tactiledrop-release.jks")) | Set-Clipboard`).
+3. Di repository GitHub → **Settings → Secrets and variables → Actions → New repository secret**, tambahkan 4 secret berikut:
+   - `ANDROID_KEYSTORE_BASE64` (isi Base64 dari langkah 2)
+   - `ANDROID_KEYSTORE_PASSWORD`
+   - `ANDROID_KEY_ALIAS` (misal: `tactiledrop`)
+   - `ANDROID_KEY_PASSWORD`
+4. Jalankan ulang workflow atau `git push` — `TactileDrop-release.apk` akan otomatis ikut ter-build!
 
 ## 3. Keamanan
 
