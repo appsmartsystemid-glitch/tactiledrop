@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="hd-bridge" x1="198" y1="256" x2="314" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C8401B" />
+      <stop offset="52%" stop-color="#E38E72" />
+      <stop offset="100%" stop-color="#FAF9F6" />
+    </linearGradient>
+  </defs>
+  <!-- Squircle Container -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="#191816" stroke="#332F2A" stroke-width="8" />
+  <!-- Horizontal H Crossbar (Dual-Flow Bridge) -->
+  <rect x="166" y="226" width="180" height="60" rx="12" fill="url(#hd-bridge)" />
+  <!-- Left Pillar: Upward Send Arrow (Terracotta) -->
+  <path
+    d="M170 106 L236 196 H198 V384 C198 395 189 404 178 404 H162 C151 404 142 395 142 384 V196 H104 Z"
+    fill="#C8401B"
+  />
+  <!-- Right Pillar: Downward Drop Arrow (Warm Ivory) -->
+  <path
+    d="M342 406 L276 316 H314 V128 C314 117 323 108 334 108 H350 C361 108 370 117 370 128 V316 H408 Z"
+    fill="#FAF9F6"
+  />
+</svg>

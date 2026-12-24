@@ -281,6 +281,17 @@ export async function openHostFolder(baseUrl: string): Promise<void> {
   }
 }
 
+export async function shutdownHostServer(baseUrl: string, hostToken: string): Promise<void> {
+  const res = await fetch(`${baseUrl}/api/host/shutdown`, {
+    method: 'POST',
+    headers: buildHeaders(hostToken)
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || 'Gagal mematikan server.');
+  }
+}
+
 export function uploadFilesWithProgress(params: {
   baseUrl: string;
   token: string | null;

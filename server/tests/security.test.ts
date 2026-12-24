@@ -364,3 +364,77 @@ test('Bluetooth-style approval requires Desktop accept and saves to chosen folde
     fs.rmSync(dirChosen, { recursive: true, force: true });
   }
 });
+
+test('Host shutdown endpoint requires loopback IP and valid host-local HMAC token', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-shutdown-'));
+  let shutdownCalled = false;
+  const config: ServerConfig = {
+    port: 0,
+    host: '127.0.0.1',
+    discoveryPort: 0,
+    discoveryMulticastGroup: '239.255.47.47',
+    deviceId: 'test-device-shutdown',
+    deviceName: 'Test Shutdown Host',
+    sessionSecret: 'test-secret-0123456789abcdef0123456789',
+    downloadDir: tempDir,
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    allowedOrigins: []
+  };
+
+  const ctx = await createServer(config, {
+    enableDiscovery: false,
+    persistSettings: false,
+    onShutdownRequested: () => {
+      shutdownCalled = true;
+    }
+  });
+
+  try {
+    const infoRes = await ctx.app.inject({ method: 'GET', url: '/api/info' });
+    const { hostToken, pairingPin } = infoRes.json();
+    assert.ok(hostToken);
+
+    // Peer token from LAN device must NOT be able to shut down host
+    const pairRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/pair/verify',
+      payload: { pin: pairingPin, deviceName: 'HP Tamu', platform: 'android' }
+    });
+    const peerToken = pairRes.json().token;
+
+    const remoteAttempt = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/shutdown',
+      remoteAddress: '192.168.1.50',
+      headers: { authorization: `Bearer ${hostToken}` }
+    });
+    assert.equal(remoteAttempt.statusCode, 403);
+
+    const missingTokenAttempt = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/shutdown'
+    });
+    assert.equal(missingTokenAttempt.statusCode, 401);
+
+    const peerTokenAttempt = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/shutdown',
+      headers: { authorization: `Bearer ${peerToken}` }
+    });
+    assert.equal(peerTokenAttempt.statusCode, 401);
+
+    const validShutdown = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/shutdown',
+      headers: { authorization: `Bearer ${hostToken}` }
+    });
+    assert.equal(validShutdown.statusCode, 200);
+    assert.equal(validShutdown.json().shuttingDown, true);
+
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(shutdownCalled, true);
+  } finally {
+    await ctx.app.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});

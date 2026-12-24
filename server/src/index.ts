@@ -1,23 +1,61 @@
-import { execFile } from 'node:child_process';
 import { getLanAddresses, isSeaRuntime, loadConfig } from './config.js';
 import { createServer } from './app.js';
-
-function openBrowserUrl(url: string): void {
-  if (process.platform === 'win32') {
-    execFile('cmd.exe', ['/c', 'start', '', url], () => {});
-  }
-}
+import { launchDesktopAppWindow, probeRunningHub } from './desktopApp.js';
 
 async function main() {
   const config = loadConfig();
-  const ctx = await createServer(config, { enableDiscovery: true });
+  const desktopUrl = `http://localhost:${config.port}`;
+  const isDesktopAppMode =
+    isSeaRuntime() ||
+    process.env.TACTILEDROP_PORTABLE === '1' ||
+    process.env.TACTILEDROP_APP_MODE === '1';
+  const shouldOpenUi = isDesktopAppMode && process.env.TACTILEDROP_NO_OPEN !== '1';
+
+  // Single-instance check: if HayyanDrop is already active on this port, focus/open UI and exit cleanly.
+  if (shouldOpenUi) {
+    const alreadyRunning = await probeRunningHub(config.port);
+    if (alreadyRunning) {
+      launchDesktopAppWindow(desktopUrl, { waitForExit: false });
+      return;
+    }
+  }
+
+  let shuttingDown = false;
+  let ctx: Awaited<ReturnType<typeof createServer>> | null = null;
+
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
+    const forceTimer = setTimeout(() => process.exit(0), 2500);
+    forceTimer.unref();
+
+    try {
+      ctx?.discovery.stop();
+      if (ctx) {
+        await ctx.app.close();
+      }
+    } catch {
+      // Ignore shutdown cleanup errors
+    } finally {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    }
+  };
+
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+
+  ctx = await createServer(config, {
+    enableDiscovery: true,
+    onShutdownRequested: () => void shutdown()
+  });
 
   await ctx.app.listen({
     port: config.port,
     host: config.host
   });
 
-  const desktopUrl = `http://localhost:${config.port}`;
   const lanAddresses = getLanAddresses(config.port);
   console.log('\n==================================================');
   console.log(`  HayyanDrop Hub aktif — ${config.deviceName}`);
@@ -35,11 +73,10 @@ async function main() {
   console.log('  100% Offline Local Transfer — Ctrl+C untuk berhenti');
   console.log('==================================================\n');
 
-  if (
-    (isSeaRuntime() || process.env.TACTILEDROP_PORTABLE === '1') &&
-    process.env.TACTILEDROP_NO_OPEN !== '1'
-  ) {
-    openBrowserUrl(desktopUrl);
+  if (shouldOpenUi) {
+    launchDesktopAppWindow(desktopUrl, {
+      onWindowClosed: () => void shutdown()
+    });
   }
 }
 

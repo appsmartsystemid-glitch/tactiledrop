@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateAllIcons } from './generate-icons.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const clientDistDir = path.join(rootDir, 'client', 'dist');
+const clientPublicDir = path.join(rootDir, 'client', 'public');
 const portableDir = path.join(rootDir, 'release', 'HayyanDrop-Portable');
 
 if (!fs.existsSync(path.join(clientDistDir, 'index.html'))) {
@@ -11,6 +13,13 @@ if (!fs.existsSync(path.join(clientDistDir, 'index.html'))) {
 }
 
 fs.mkdirSync(portableDir, { recursive: true });
+
+// Ensure Concept B icon assets exist and copy hayyandrop.ico into the portable folder
+const sourceIcoPath = path.join(clientPublicDir, 'hayyandrop.ico');
+if (!fs.existsSync(sourceIcoPath)) {
+  generateAllIcons(clientPublicDir);
+}
+fs.copyFileSync(sourceIcoPath, path.join(portableDir, 'hayyandrop.ico'));
 
 // 1. Collect built client files as base64 map
 const assets = {};
@@ -27,13 +36,14 @@ function walkAssets(dir) {
 }
 walkAssets(clientDistDir);
 
-// 2. Create bootstrap entry that injects embedded assets before running server
+// 2. Create bootstrap entry that sets portable mode and injects embedded assets before running server
 const workDir = path.join(rootDir, 'dist-exe');
 fs.mkdirSync(workDir, { recursive: true });
 const assetsEntryPath = path.join(workDir, 'portable-entry.ts');
 fs.writeFileSync(
   assetsEntryPath,
-  `(globalThis as any).__TACTILEDROP_ASSETS__ = ${JSON.stringify(assets)};\n` +
+  `process.env.TACTILEDROP_PORTABLE = process.env.TACTILEDROP_PORTABLE || '1';\n` +
+    `(globalThis as any).__TACTILEDROP_ASSETS__ = ${JSON.stringify(assets)};\n` +
     `import '../server/src/index.ts';\n`,
   'utf8'
 );
@@ -54,7 +64,7 @@ await esbuildPkg.build({
   }
 });
 
-// 3. Copy official signed node.exe (passes Windows Smart App Control) + launcher .bat
+// 3. Copy official signed node.exe (passes Windows Smart App Control) + launchers & Desktop shortcut installer
 if (process.platform === 'win32') {
   const targetNode = path.join(portableDir, 'node.exe');
   try {
@@ -64,9 +74,110 @@ if (process.platform === 'win32') {
       throw err;
     }
   }
+
+  // Direct launcher (no lingering CMD window on Win10 1903+ / Win11 via conhost --headless)
   fs.writeFileSync(
     path.join(portableDir, 'HayyanDrop.bat'),
-    `@echo off\r\ntitle HayyanDrop — Local Offline Transfer Hub\r\ncd /d "%~dp0"\r\nset TACTILEDROP_PORTABLE=1\r\n"%~dp0node.exe" "%~dp0hayyandrop.cjs"\r\npause\r\n`,
+    [
+      '@echo off',
+      'title HayyanDrop',
+      'cd /d "%~dp0"',
+      'set TACTILEDROP_PORTABLE=1',
+      'for /f "tokens=2 delims=[]" %%v in (\'ver\') do for /f "tokens=3 delims=." %%b in ("%%v") do set "WIN_BUILD=%%b"',
+      'if defined WIN_BUILD if %WIN_BUILD% GEQ 18362 (',
+      '  start "" "%SystemRoot%\\System32\\conhost.exe" --headless "%~dp0node.exe" "%~dp0hayyandrop.cjs"',
+      '  exit /b 0',
+      ')',
+      '"%~dp0node.exe" "%~dp0hayyandrop.cjs"',
+      'pause'
+    ].join('\r\n') + '\r\n',
+    'utf8'
+  );
+
+  // 1-click installer: copies runtime to %LocalAppData%\Programs\HayyanDrop & creates Desktop + Start Menu shortcuts
+  const installPs = [
+    "$ErrorActionPreference = 'Stop'",
+    "$src = (Get-Location).Path",
+    "$dst = Join-Path $env:LOCALAPPDATA 'Programs\\HayyanDrop'",
+    "if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }",
+    "if ($src.TrimEnd('\\') -ne $dst.TrimEnd('\\')) { $files = @('node.exe','hayyandrop.cjs','hayyandrop.ico','HayyanDrop.bat','Pasang di Desktop.bat','Copot Shortcut.bat','CARA-PAKAI.txt'); foreach ($f in $files) { $p = Join-Path $src $f; if (Test-Path $p) { Copy-Item $p (Join-Path $dst $f) -Force } } }",
+    "$build = [System.Environment]::OSVersion.Version.Build",
+    "$useHeadless = $build -ge 18362",
+    "$q = [char]34",
+    "$ws = New-Object -ComObject WScript.Shell",
+    "$desktopDir = [Environment]::GetFolderPath('Desktop')",
+    "$startDir = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'",
+    "$targets = @((Join-Path $desktopDir 'HayyanDrop.lnk'), (Join-Path $startDir 'HayyanDrop.lnk'))",
+    "foreach ($lnkPath in $targets) { $sc = $ws.CreateShortcut($lnkPath); if ($useHeadless) { $sc.TargetPath = Join-Path $env:SystemRoot 'System32\\conhost.exe'; $sc.Arguments = '--headless ' + $q + (Join-Path $dst 'node.exe') + $q + ' ' + $q + (Join-Path $dst 'hayyandrop.cjs') + $q; $sc.WindowStyle = 1 } else { $sc.TargetPath = Join-Path $dst 'HayyanDrop.bat'; $sc.Arguments = ''; $sc.WindowStyle = 7 }; $sc.WorkingDirectory = $dst; $sc.IconLocation = (Join-Path $dst 'hayyandrop.ico') + ',0'; $sc.Description = 'HayyanDrop - Transfer File dan Teks Lokal Instan'; $sc.Save() }",
+    "Write-Host '[OK] Ikon HayyanDrop berhasil dipasang di Desktop dan Start Menu.' -ForegroundColor Green",
+    "Write-Host ('     Lokasi aplikasi: ' + $dst)"
+  ].join('; ');
+
+  fs.writeFileSync(
+    path.join(portableDir, 'Pasang di Desktop.bat'),
+    [
+      '@echo off',
+      'title Pasang HayyanDrop ke Desktop',
+      'cd /d "%~dp0"',
+      'echo =====================================================',
+      'echo   Pasang HayyanDrop ke Desktop ^& Start Menu',
+      'echo =====================================================',
+      'echo.',
+      `powershell -NoProfile -ExecutionPolicy Bypass -Command "${installPs.replace(/"/g, '\\"')}"`,
+      'if errorlevel 1 (',
+      '  echo.',
+      '  echo [GAGAL] Pastikan tidak ada HayyanDrop yang masih berjalan lalu coba lagi.',
+      '  pause',
+      '  exit /b 1',
+      ')',
+      'echo.',
+      'choice /C YN /N /M "Jalankan HayyanDrop sekarang? [Y/N]: "',
+      'if errorlevel 2 exit /b 0',
+      'if exist "%LocalAppData%\\Programs\\HayyanDrop\\HayyanDrop.bat" (',
+      '  call "%LocalAppData%\\Programs\\HayyanDrop\\HayyanDrop.bat"',
+      ')',
+      'exit /b 0'
+    ].join('\r\n') + '\r\n',
+    'utf8'
+  );
+
+  // Clean uninstaller for Desktop & Start Menu shortcuts + installed runtime
+  const uninstallPs = [
+    "$desktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'HayyanDrop.lnk'",
+    "$startLnk = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\HayyanDrop.lnk'",
+    "foreach ($p in @($desktopLnk, $startLnk)) { if (Test-Path $p) { Remove-Item $p -Force } }",
+    "$appDir = Join-Path $env:LOCALAPPDATA 'Programs\\HayyanDrop'",
+    "if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force -ErrorAction SilentlyContinue }",
+    "$profDir = Join-Path $env:LOCALAPPDATA 'HayyanDrop\\app-profile'",
+    "if (Test-Path $profDir) { Remove-Item $profDir -Recurse -Force -ErrorAction SilentlyContinue }",
+    "Write-Host '[OK] Shortcut dan runtime HayyanDrop dihapus. Folder file download tetap aman.' -ForegroundColor Green"
+  ].join('; ');
+
+  fs.writeFileSync(
+    path.join(portableDir, 'Copot Shortcut.bat'),
+    [
+      '@echo off',
+      'title Copot Shortcut HayyanDrop',
+      `powershell -NoProfile -ExecutionPolicy Bypass -Command "${uninstallPs.replace(/"/g, '\\"')}"`,
+      'pause'
+    ].join('\r\n') + '\r\n',
+    'utf8'
+  );
+
+  fs.writeFileSync(
+    path.join(portableDir, 'CARA-PAKAI.txt'),
+    [
+      'HayyanDrop Portable (Windows)',
+      '=============================',
+      '1. Ekstrak seluruh isi ZIP ini ke folder mana saja.',
+      '2. Klik 2x "Pasang di Desktop.bat" (cukup sekali) untuk memasang',
+      '   ikon HayyanDrop di Desktop & Start Menu (tanpa jendela CMD).',
+      '3. Klik ikon HayyanDrop di Desktop untuk mulai transfer file.',
+      '4. Saat selesai (atau sebelum ganti hotspot HP), tutup jendela [X]',
+      '   atau klik tombol "Tutup" di kanan atas agar server berhenti total.',
+      '',
+      'Jika ingin menghapus shortcut: jalankan "Copot Shortcut.bat".'
+    ].join('\r\n') + '\r\n',
     'utf8'
   );
 } else {

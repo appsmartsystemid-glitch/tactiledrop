@@ -235,6 +235,7 @@ export async function createServer(
     persistSettings?: boolean;
     settingsPath?: string;
     askBeforeReceive?: boolean;
+    onShutdownRequested?: () => void;
   }
 ): Promise<TactileServerContext> {
   const app = Fastify({
@@ -543,6 +544,24 @@ export async function createServer(
       execFile('explorer.exe', [config.downloadDir], () => {});
     }
     return { opened: true, downloadDir: config.downloadDir };
+  });
+
+  // Clean server shutdown from local desktop UI (requires loopback + host-local HMAC token)
+  app.post('/api/host/shutdown', async (request, reply) => {
+    if (!isLoopbackIp(request.ip)) {
+      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang dapat mematikan server.' });
+    }
+    const token = extractAuthToken(request);
+    const verified = token ? verifySessionToken(token, config.sessionSecret) : { valid: false };
+    if (!verified.valid || verified.deviceId !== 'host-local') {
+      return reply.code(401).send({ error: 'Token otorisasi host lokal tidak valid.' });
+    }
+
+    reply.send({ shuttingDown: true });
+    setTimeout(() => {
+      options?.onShutdownRequested?.();
+    }, 80);
+    return reply;
   });
 
   // Bluetooth-style pre-flight transfer request (host chooses folder & accepts/declines)

@@ -5,9 +5,9 @@ import {
   Lock,
   MessageSquareText,
   Moon,
+  Power,
   QrCode,
-  Sun,
-  Zap
+  Sun
 } from 'lucide-react';
 import {
   acceptTransferApproval,
@@ -20,6 +20,7 @@ import {
   pushToNativePeer,
   requestTransferApproval,
   sendTextClip,
+  shutdownHostServer,
   updateHostSettings,
   uploadFilesWithProgress,
   verifyPairingPin,
@@ -118,6 +119,7 @@ export function App() {
   const [browserPurpose, setBrowserPurpose] = useState<'host' | 'approval'>('host');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+  const [shuttingDown, setShuttingDown] = useState(false);
   const [hubUrlInput, setHubUrlInput] = useState(baseUrl);
   const [selectedTarget, setSelectedTarget] = useState<SelectedTarget>({
     kind: 'hub',
@@ -628,6 +630,21 @@ export function App() {
     }
   }
 
+  async function handleShutdownHost() {
+    if (!serverInfo?.hostToken || shuttingDown) return;
+    setShuttingDown(true);
+    try {
+      await shutdownHostServer(baseUrl, serverInfo.hostToken);
+      notify('Server HayyanDrop dimatikan.');
+      setTimeout(() => {
+        window.close();
+      }, 150);
+    } catch (err) {
+      setShuttingDown(false);
+      notify(err instanceof Error ? err.message : 'Gagal mematikan server.');
+    }
+  }
+
   function handleCycleTheme() {
     const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
     const currentlyDark =
@@ -654,8 +671,8 @@ export function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-lockup">
-          <div className="brand-mark" aria-hidden="true">
-            <Zap size={18} />
+          <div className="brand-mark brand-mark-svg" aria-hidden="true">
+            <img src="/icon.svg" alt="" width={34} height={34} />
           </div>
           <div className="brand-title-row">
             <h1 className="brand-title">HayyanDrop</h1>
@@ -693,6 +710,20 @@ export function App() {
               <Moon size={16} aria-hidden="true" />
             )}
           </button>
+
+          {serverInfo?.isHost && serverInfo?.hostToken && !isNative && (
+            <button
+              type="button"
+              className="btn btn-sm btn-exit"
+              onClick={handleShutdownHost}
+              disabled={shuttingDown}
+              title="Matikan server & tutup aplikasi HayyanDrop"
+              aria-label="Matikan server dan tutup aplikasi"
+            >
+              <Power size={14} aria-hidden="true" />
+              <span>{shuttingDown ? 'Menutup...' : 'Tutup'}</span>
+            </button>
+          )}
         </div>
       </header>
 
