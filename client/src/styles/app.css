@@ -48,7 +48,7 @@ select {
 
 /* Shell */
 .app-shell {
-  max-width: 1120px;
+  max-width: 1160px;
   margin: 0 auto;
   padding: 18px 20px 40px;
 }
@@ -139,11 +139,11 @@ select {
   background: currentColor;
 }
 
-/* Studio Two-Column Layout */
+/* Studio Two-Column Layout (Balanced 50/50 split on Desktop) */
 .studio-grid {
   display: grid;
-  grid-template-columns: 336px minmax(0, 1fr);
-  gap: 18px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
   align-items: start;
 }
 
@@ -373,20 +373,22 @@ select {
   color: var(--ink-secondary);
 }
 
-/* Compact QR Pairing */
+/* QR Pairing */
 .qr-dock {
   display: flex;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 18px;
   align-items: center;
 }
 
 .qr-frame {
-  width: 118px;
-  height: 118px;
-  padding: 6px;
+  width: clamp(180px, 19vw, 220px);
+  height: clamp(180px, 19vw, 220px);
+  padding: 10px;
   border-radius: var(--radius-md);
   background: #FAF9F6;
   border: 1px solid var(--border-stone);
+  box-shadow: var(--shadow-card);
   display: grid;
   place-items: center;
   flex: none;
@@ -399,7 +401,7 @@ select {
 }
 
 .pin-digits {
-  font-size: 1.15rem;
+  font-size: 1.45rem;
   font-weight: 700;
   letter-spacing: 0.14em;
   color: var(--accent-primary);
@@ -823,6 +825,16 @@ dialog.tactile-dialog::backdrop {
 
   .hide-on-mobile-inactive {
     display: none;
+  }
+
+  .qr-frame {
+    width: 144px;
+    height: 144px;
+    padding: 8px;
+  }
+
+  .pin-digits {
+    font-size: 1.25rem;
   }
 
   .qr-dock {
