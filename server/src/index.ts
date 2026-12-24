@@ -5,8 +5,12 @@ import { launchDesktopAppWindow, probeRunningHub } from './desktopApp.js';
 async function main() {
   const config = loadConfig();
   const desktopUrl = `http://localhost:${config.port}`;
+  const hasEmbeddedAssets = Boolean(
+    (globalThis as { __TACTILEDROP_ASSETS__?: unknown }).__TACTILEDROP_ASSETS__
+  );
   const isDesktopAppMode =
     isSeaRuntime() ||
+    hasEmbeddedAssets ||
     process.env.TACTILEDROP_PORTABLE === '1' ||
     process.env.TACTILEDROP_APP_MODE === '1';
   const shouldOpenUi = isDesktopAppMode && process.env.TACTILEDROP_NO_OPEN !== '1';

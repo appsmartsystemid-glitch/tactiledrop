@@ -44,7 +44,7 @@ fs.writeFileSync(
   assetsEntryPath,
   `process.env.TACTILEDROP_PORTABLE = process.env.TACTILEDROP_PORTABLE || '1';\n` +
     `(globalThis as any).__TACTILEDROP_ASSETS__ = ${JSON.stringify(assets)};\n` +
-    `import '../server/src/index.ts';\n`,
+    `require('../server/src/index.ts');\n`,
   'utf8'
 );
 

@@ -18,7 +18,10 @@ function resolveProjectRoot(): string {
   if (isSeaRuntime()) {
     return path.dirname(process.execPath);
   }
-  if (process.env.TACTILEDROP_PORTABLE === '1' && process.argv[1]) {
+  const hasEmbeddedAssets = Boolean(
+    (globalThis as { __TACTILEDROP_ASSETS__?: unknown }).__TACTILEDROP_ASSETS__
+  );
+  if ((process.env.TACTILEDROP_PORTABLE === '1' || hasEmbeddedAssets) && process.argv[1]) {
     return path.dirname(path.resolve(process.argv[1]));
   }
   if (typeof __dirname !== 'undefined') {
