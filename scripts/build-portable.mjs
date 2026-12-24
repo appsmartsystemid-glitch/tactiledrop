@@ -154,8 +154,8 @@ if (process.platform === 'win32') {
     "$startLnk = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\HayyanDrop.lnk'",
     "foreach ($p in @($desktopLnk, $startLnk)) { if (Test-Path $p) { Remove-Item $p -Force } }",
     "if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force -ErrorAction SilentlyContinue }",
-    "$profDir = Join-Path $env:LOCALAPPDATA 'HayyanDrop\\app-profile'",
-    "if (Test-Path $profDir) { Remove-Item $profDir -Recurse -Force -ErrorAction SilentlyContinue }",
+    "$profPattern = Join-Path $env:LOCALAPPDATA 'HayyanDrop\\app-profile*'",
+    "Get-Item $profPattern -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue",
     "Write-Host '[OK] Shortcut dan runtime HayyanDrop dihapus. Folder file download tetap aman.' -ForegroundColor Green"
   ].join('; ');
 

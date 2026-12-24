@@ -56,12 +56,12 @@ export function findChromiumAppBrowser(): string | null {
   const localAppData = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
 
   const candidates = [
-    path.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
     path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
     path.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
     path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
     path.join(programFiles, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
     path.join(programFilesX86, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
     path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe')
@@ -75,9 +75,15 @@ export function findChromiumAppBrowser(): string | null {
   return null;
 }
 
-function getAppProfileDir(): string {
+function getAppProfileDir(browserExe: string): string {
   const localAppData = process.env.LOCALAPPDATA ?? os.tmpdir();
-  const dir = path.join(localAppData, 'HayyanDrop', 'app-profile');
+  const exeName = path.basename(browserExe).toLowerCase();
+  const suffix = exeName.includes('chrome')
+    ? 'chrome'
+    : exeName.includes('msedge')
+      ? 'edge'
+      : 'brave';
+  const dir = path.join(localAppData, 'HayyanDrop', `app-profile-${suffix}`);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -107,7 +113,7 @@ export function launchDesktopAppWindow(
     return { mode: 'default-browser', waitPromise: Promise.resolve() };
   }
 
-  const profileDir = getAppProfileDir();
+  const profileDir = getAppProfileDir(browserExe);
   const launchedAt = Date.now();
   const child = spawn(
     browserExe,
