@@ -25,7 +25,10 @@ interface TransferStageProps {
   token: string | null;
   isHost: boolean;
   downloadDir?: string;
+  askBeforeReceive?: boolean;
+  waitingApproval?: boolean;
   pickingFolder?: boolean;
+  onToggleAskBeforeReceive: () => Promise<void>;
   onPickFolder: () => Promise<void>;
   onOpenFolderModal: () => void;
   onOpenFolderExplorer: () => Promise<void>;
@@ -56,7 +59,10 @@ export function TransferStage({
   token,
   isHost,
   downloadDir,
+  askBeforeReceive,
+  waitingApproval,
   pickingFolder,
+  onToggleAskBeforeReceive,
   onPickFolder,
   onOpenFolderModal,
   onOpenFolderExplorer,
@@ -177,6 +183,19 @@ export function TransferStage({
         </div>
       </div>
 
+      {waitingApproval && (
+        <div className="transfer-progress-box" role="status" aria-live="polite">
+          <div className="progress-header">
+            <span>Menunggu Desktop memilih folder & menerima file...</span>
+            <span className="mono">Bluetooth Mode</span>
+          </div>
+          <progress
+            className="tactile-progress"
+            aria-label="Menunggu persetujuan Desktop"
+          />
+        </div>
+      )}
+
       {uploading && uploadProgress && (
         <div className="transfer-progress-box" role="status" aria-live="polite">
           <div className="progress-header">
@@ -223,6 +242,14 @@ export function TransferStage({
               aria-label="Buka folder simpan di Windows Explorer"
             >
               Buka
+            </button>
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={Boolean(askBeforeReceive)}
+              onClick={onToggleAskBeforeReceive}
+            >
+              {askBeforeReceive ? 'Tanya Lokasi: Aktif' : 'Auto Simpan'}
             </button>
           </div>
         </div>

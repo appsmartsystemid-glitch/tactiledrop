@@ -53,6 +53,7 @@ export interface ServerConfig {
 export interface UserSettings {
   downloadDir?: string;
   deviceName?: string;
+  askBeforeReceive?: boolean;
 }
 
 export interface FolderPreset {

@@ -17,6 +17,7 @@ import {
   getFolderPresets,
   getLanAddresses,
   isSeaRuntime,
+  loadUserSettings,
   PROJECT_ROOT,
   saveUserSettings,
   validateDownloadDir,
@@ -66,9 +67,16 @@ const execFileAsync = promisify(execFile);
 
 const SettingsUpdateSchema = z.object({
   requirePin: z.boolean().optional(),
+  askBeforeReceive: z.boolean().optional(),
   deviceName: z.string().trim().min(1).max(64).optional(),
   downloadDir: z.string().trim().min(1).max(512).optional()
 });
+
+const ApprovalAcceptSchema = z
+  .object({
+    downloadDir: z.string().trim().min(1).max(512).optional()
+  })
+  .optional();
 
 async function pickNativeWindowsFolder(initialDir: string): Promise<string | null> {
   if (process.platform !== 'win32') {
@@ -108,6 +116,7 @@ const PeerPushSchema = z.object({
 const TransferRequestSchema = z.object({
   senderName: z.string().trim().min(1).max(64),
   senderId: z.string().trim().min(1).max(64),
+  targetPeerId: z.string().trim().max(64).optional(),
   files: z.array(z.object({
     name: z.string().min(1).max(255),
     size: z.number().nonnegative()
@@ -153,6 +162,7 @@ export async function createServer(
     clientDistDir?: string;
     persistSettings?: boolean;
     settingsPath?: string;
+    askBeforeReceive?: boolean;
   }
 ): Promise<TactileServerContext> {
   const app = Fastify({
@@ -172,7 +182,14 @@ export async function createServer(
   let currentDeviceName = config.deviceName;
   let requirePin = true;
   const persistSettings = options?.persistSettings !== false;
+  const initialUserSettings = persistSettings ? loadUserSettings(options?.settingsPath) : {};
+  let askBeforeReceive =
+    options?.askBeforeReceive ?? initialUserSettings.askBeforeReceive ?? true;
   const allowedDownloadRoots = new Set<string>([path.resolve(config.downloadDir)]);
+  const approvalOutcomes = new Map<
+    string,
+    { status: 'pending' | 'accepted' | 'declined'; targetDir?: string; expiresAt: number }
+  >();
   const pairingPin = generatePairingPin();
   const pairLimiter = new SlidingWindowLimiter(60_000, 20);
   const writeLimiter = new SlidingWindowLimiter(10_000, 60);
@@ -274,8 +291,10 @@ export async function createServer(
       })),
       primaryJoinUrl: requirePin ? `${primaryUrl}/?pin=${pairingPin}` : primaryUrl,
       maxFileSizeMb: Math.round(config.maxFileSizeBytes / (1024 * 1024)),
+      askBeforeReceive,
       downloadDir: isHost ? config.downloadDir : undefined,
       folderPresets: isHost ? getFolderPresets() : undefined,
+      pendingApprovals: isHost ? store.listApprovals() : [],
       radarPeers: discovery.listPeers(),
       webPeers: store.listWebPeers(),
       files: isAuthorizedRequest(request) ? store.listFiles(allowedDownloadRoots) : [],
@@ -358,6 +377,12 @@ export async function createServer(
     if (typeof parsed.data.requirePin === 'boolean') {
       requirePin = parsed.data.requirePin;
     }
+    if (typeof parsed.data.askBeforeReceive === 'boolean') {
+      askBeforeReceive = parsed.data.askBeforeReceive;
+      if (persistSettings) {
+        saveUserSettings({ askBeforeReceive }, options?.settingsPath);
+      }
+    }
     if (parsed.data.deviceName) {
       currentDeviceName = sanitizePlainText(parsed.data.deviceName, 64) || currentDeviceName;
       if (persistSettings) {
@@ -373,9 +398,14 @@ export async function createServer(
         });
       }
     }
-    broadcast('settings_changed', { requirePin, deviceName: currentDeviceName });
+    broadcast('settings_changed', {
+      requirePin,
+      askBeforeReceive,
+      deviceName: currentDeviceName
+    });
     return {
       requirePin,
+      askBeforeReceive,
       deviceName: currentDeviceName,
       downloadDir: config.downloadDir
     };
@@ -411,7 +441,7 @@ export async function createServer(
     return { opened: true, downloadDir: config.downloadDir };
   });
 
-  // Optional approval request before transfer
+  // Bluetooth-style pre-flight transfer request (host chooses folder & accepts/declines)
   app.post('/api/transfer/request', async (request, reply) => {
     if (!isAuthorizedRequest(request)) {
       return reply.code(401).send({ error: 'Perangkat belum terhubung/terverifikasi PIN.' });
@@ -419,6 +449,17 @@ export async function createServer(
     const parsed = TransferRequestSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Metadata transfer tidak valid.' });
+    }
+
+    // Host self-upload, relay between web peers, or when Bluetooth prompt is turned off
+    if (isLoopbackIp(request.ip) || !askBeforeReceive || parsed.data.targetPeerId) {
+      const autoId = crypto.randomUUID();
+      approvalOutcomes.set(autoId, {
+        status: 'accepted',
+        targetDir: config.downloadDir,
+        expiresAt: Date.now() + 30 * 60_000
+      });
+      return { approvalRequired: false, accepted: true, approvalId: autoId };
     }
 
     const totalBytes = parsed.data.files.reduce((sum, f) => sum + f.size, 0);
@@ -434,29 +475,78 @@ export async function createServer(
       }
     });
 
-    broadcast('approval_requested', approval);
-    return approval;
+    approvalOutcomes.set(approval.id, {
+      status: 'pending',
+      expiresAt: Date.now() + 10 * 60_000
+    });
+
+    for (const client of wsClients.values()) {
+      if (isLoopbackIp(client.ip) && client.socket.readyState === 1) {
+        client.socket.send(
+          JSON.stringify({ event: 'approval_requested', payload: approval, ts: Date.now() })
+        );
+      }
+    }
+
+    return { approvalRequired: true, approvalId: approval.id, ...approval };
+  });
+
+  app.get('/api/transfer/approval/:id', async (request, reply) => {
+    if (!isAuthorizedRequest(request)) {
+      return reply.code(401).send({ error: 'Tidak diizinkan.' });
+    }
+    const { id } = request.params as { id: string };
+    const outcome = approvalOutcomes.get(id);
+    if (!outcome) {
+      return reply.code(404).send({ error: 'Permintaan tidak ditemukan.' });
+    }
+    return { id, status: outcome.status };
   });
 
   app.post('/api/transfer/approval/:id/accept', async (request, reply) => {
-    if (!isAuthorizedRequest(request)) {
-      return reply.code(401).send({ error: 'Tidak diizinkan.' });
+    if (!isLoopbackIp(request.ip)) {
+      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa menerima file.' });
     }
     const { id } = request.params as { id: string };
+    const parsedBody = ApprovalAcceptSchema.safeParse(request.body);
+    if (!parsedBody.success) {
+      return reply.code(400).send({ error: 'Permintaan folder tidak valid.' });
+    }
+
+    let chosenDir = config.downloadDir;
+    if (parsedBody.data?.downloadDir) {
+      try {
+        chosenDir = applyDownloadDir(parsedBody.data.downloadDir);
+      } catch (err) {
+        return reply.code(400).send({
+          error: err instanceof Error ? err.message : 'Folder tujuan tidak dapat digunakan.'
+        });
+      }
+    }
+
     const resolved = store.resolveApproval(id);
     if (!resolved) return reply.code(404).send({ error: 'Permintaan tidak ditemukan.' });
-    store.trustPeer(resolved.senderId);
+
+    approvalOutcomes.set(id, {
+      status: 'accepted',
+      targetDir: chosenDir,
+      expiresAt: Date.now() + 30 * 60_000
+    });
     broadcast('approval_resolved', { id, accepted: true });
-    return { accepted: true };
+    return { accepted: true, downloadDir: chosenDir };
   });
 
   app.post('/api/transfer/approval/:id/decline', async (request, reply) => {
-    if (!isAuthorizedRequest(request)) {
-      return reply.code(401).send({ error: 'Tidak diizinkan.' });
+    if (!isLoopbackIp(request.ip)) {
+      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa menolak file.' });
     }
     const { id } = request.params as { id: string };
     const resolved = store.resolveApproval(id);
     if (!resolved) return reply.code(404).send({ error: 'Permintaan tidak ditemukan.' });
+    approvalOutcomes.set(id, {
+      status: 'declined',
+      expiresAt: Date.now() + 5 * 60_000
+    });
     broadcast('approval_resolved', { id, accepted: false });
     return { accepted: false };
   });
@@ -477,13 +567,27 @@ export async function createServer(
     const targetPeerName = query.targetPeerName ? sanitizePlainText(query.targetPeerName, 64) : undefined;
     const direction = isLoopbackIp(request.ip) && !targetPeerId ? 'outgoing' : targetPeerId ? 'relay' : 'incoming';
 
+    let batchDownloadDir = config.downloadDir;
+    if (!isLoopbackIp(request.ip) && askBeforeReceive && !targetPeerId) {
+      const approvalId = query.approvalId;
+      const outcome = approvalId ? approvalOutcomes.get(approvalId) : undefined;
+      if (!outcome || outcome.status !== 'accepted' || outcome.expiresAt < Date.now()) {
+        return reply.code(403).send({
+          error: 'Menunggu persetujuan & pemilihan folder di Desktop terlebih dahulu.'
+        });
+      }
+      if (outcome.targetDir) {
+        batchDownloadDir = outcome.targetDir;
+      }
+    }
+
     const uploaded = [];
     const parts = request.parts();
 
     for await (const part of parts) {
       if (part.type !== 'file') continue;
 
-      const { fileName, fullPath } = resolveSafeDownloadPath(config.downloadDir, part.filename);
+      const { fileName, fullPath } = resolveSafeDownloadPath(batchDownloadDir, part.filename);
       const transferId = crypto.randomUUID();
       const startedAt = Date.now();
       let bytesTransferred = 0;
@@ -545,7 +649,7 @@ export async function createServer(
         senderId,
         targetPeerId,
         targetPeerName,
-        rootDir: config.downloadDir,
+        rootDir: batchDownloadDir,
         diskPath: fullPath
       });
       uploaded.push(saved);

@@ -11,15 +11,20 @@ import {
   Zap
 } from 'lucide-react';
 import {
+  acceptTransferApproval,
+  declineTransferApproval,
   deleteTransferItem,
   fetchServerInfo,
   openHostFolder,
   pickHostFolder,
+  pollTransferApproval,
   pushToNativePeer,
+  requestTransferApproval,
   sendTextClip,
   updateHostSettings,
   uploadFilesWithProgress,
   verifyPairingPin,
+  type IncomingApprovalRequest,
   type ServerInfoResponse,
   type SharedFileItem,
   type TextClipItem,
@@ -92,6 +97,7 @@ export function App() {
   const [clips, setClips] = useState<TextClipItem[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [waitingApproval, setWaitingApproval] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<UploadProgressEvent | null>(null);
   const [sendingText, setSendingText] = useState(false);
   const [toasts, setToasts] = useState<Array<{ id: string; text: string }>>([]);
@@ -103,6 +109,9 @@ export function App() {
   const [pickingFolder, setPickingFolder] = useState(false);
   const [folderDraft, setFolderDraft] = useState('');
   const [folderError, setFolderError] = useState('');
+  const [approvalQueue, setApprovalQueue] = useState<IncomingApprovalRequest[]>([]);
+  const [approvalDir, setApprovalDir] = useState('');
+  const [approvalBusy, setApprovalBusy] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [hubUrlInput, setHubUrlInput] = useState(baseUrl);
@@ -115,6 +124,8 @@ export function App() {
   const pinDialogRef = useRef<HTMLDialogElement>(null);
   const connectDialogRef = useRef<HTMLDialogElement>(null);
   const folderDialogRef = useRef<HTMLDialogElement>(null);
+  const approvalDialogRef = useRef<HTMLDialogElement>(null);
+  const approvalWaitersRef = useRef<Map<string, (accepted: boolean) => void>>(new Map());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const isNative = useMemo(() => isCapacitorNative(), []);
@@ -159,6 +170,12 @@ export function App() {
 
       if (info.isHost) {
         setMyName(info.deviceName);
+        if (info.downloadDir) {
+          setApprovalDir((prev) => prev || info.downloadDir || '');
+        }
+        if (info.pendingApprovals && info.pendingApprovals.length > 0) {
+          setApprovalQueue(info.pendingApprovals);
+        }
       }
 
       if (!info.isHost && info.requirePin && !token) {
@@ -218,6 +235,17 @@ export function App() {
     loadHub();
   }, [loadHub]);
 
+  const activeApproval = approvalQueue[0] ?? null;
+  useEffect(() => {
+    if (!serverInfo?.isHost) return;
+    if (activeApproval && approvalDialogRef.current && !approvalDialogRef.current.open) {
+      setApprovalDir(serverInfo.downloadDir ?? '');
+      approvalDialogRef.current.showModal();
+    } else if (!activeApproval && approvalDialogRef.current?.open) {
+      approvalDialogRef.current.close();
+    }
+  }, [activeApproval, serverInfo?.downloadDir, serverInfo?.isHost]);
+
   // WebSocket real-time state sync
   useEffect(() => {
     if (!serverInfo) return;
@@ -271,10 +299,25 @@ export function App() {
               ? {
                   ...prev,
                   requirePin: msg.payload.requirePin,
+                  askBeforeReceive:
+                    typeof msg.payload.askBeforeReceive === 'boolean'
+                      ? msg.payload.askBeforeReceive
+                      : prev.askBeforeReceive,
                   deviceName: msg.payload.deviceName
                 }
               : prev
           );
+        } else if (msg.event === 'approval_requested') {
+          const req = msg.payload as IncomingApprovalRequest;
+          setApprovalQueue((prev) => (prev.some((a) => a.id === req.id) ? prev : [...prev, req]));
+        } else if (msg.event === 'approval_resolved') {
+          const { id, accepted } = msg.payload as { id: string; accepted: boolean };
+          setApprovalQueue((prev) => prev.filter((a) => a.id !== id));
+          const waiter = approvalWaitersRef.current.get(id);
+          if (waiter) {
+            approvalWaitersRef.current.delete(id);
+            waiter(accepted);
+          }
         }
       } catch {
         // Ignore malformed ws event
@@ -302,15 +345,69 @@ export function App() {
     }
   }
 
-  async function handleUploadFiles(picked: File[]) {
-    setUploading(true);
-    setUploadProgress({ loaded: 0, total: 100, percent: 0, speedBps: 0 });
-    try {
-      const targetUrl =
-        selectedTarget.kind === 'native-peer' && selectedTarget.url
-          ? selectedTarget.url
-          : baseUrl;
+  function waitForApprovalDecision(approvalId: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (accepted: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(pollTimer);
+        clearTimeout(timeoutTimer);
+        approvalWaitersRef.current.delete(approvalId);
+        resolve(accepted);
+      };
 
+      approvalWaitersRef.current.set(approvalId, finish);
+
+      const pollTimer = window.setInterval(async () => {
+        try {
+          const res = await pollTransferApproval(baseUrl, token, approvalId);
+          if (res.status === 'accepted') finish(true);
+          else if (res.status === 'declined') finish(false);
+        } catch {
+          // Keep polling quietly while waiting on Desktop
+        }
+      }, 1200);
+
+      const timeoutTimer = window.setTimeout(() => finish(false), 180_000);
+    });
+  }
+
+  async function handleUploadFiles(picked: File[]) {
+    const targetUrl =
+      selectedTarget.kind === 'native-peer' && selectedTarget.url
+        ? selectedTarget.url
+        : baseUrl;
+
+    let approvalId: string | undefined;
+    try {
+      if (
+        !serverInfo?.isHost &&
+        targetUrl === baseUrl &&
+        selectedTarget.kind === 'hub' &&
+        serverInfo?.askBeforeReceive
+      ) {
+        setWaitingApproval(true);
+        const req = await requestTransferApproval({
+          baseUrl,
+          token,
+          senderName: myName,
+          senderId: clientId,
+          files: picked
+        });
+        if (req.approvalRequired) {
+          const accepted = await waitForApprovalDecision(req.approvalId);
+          setWaitingApproval(false);
+          if (!accepted) {
+            notify('Pengiriman ditolak atau dibatalkan oleh Desktop.');
+            return;
+          }
+        }
+        approvalId = req.approvalId;
+      }
+
+      setUploading(true);
+      setUploadProgress({ loaded: 0, total: 100, percent: 0, speedBps: 0 });
       await uploadFilesWithProgress({
         baseUrl: targetUrl,
         token: targetUrl === baseUrl ? token : null,
@@ -319,6 +416,7 @@ export function App() {
         senderId: clientId,
         targetPeerId: selectedTarget.kind === 'web-peer' ? selectedTarget.id : undefined,
         targetPeerName: selectedTarget.kind === 'web-peer' ? selectedTarget.name : undefined,
+        approvalId,
         onProgress: setUploadProgress
       });
       notify(`${picked.length} file berhasil dikirim.`);
@@ -326,6 +424,7 @@ export function App() {
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal mengirim file.');
     } finally {
+      setWaitingApproval(false);
       setUploading(false);
       setUploadProgress(null);
     }
@@ -436,6 +535,69 @@ export function App() {
       await openHostFolder(baseUrl);
     } catch {
       notify('Gagal membuka folder di Explorer.');
+    }
+  }
+
+  async function handleToggleAskBeforeReceive() {
+    if (!serverInfo?.isHost) return;
+    try {
+      const updated = await updateHostSettings(baseUrl, {
+        askBeforeReceive: !serverInfo.askBeforeReceive
+      });
+      setServerInfo((prev) =>
+        prev ? { ...prev, askBeforeReceive: updated.askBeforeReceive } : prev
+      );
+      notify(
+        updated.askBeforeReceive
+          ? 'Mode Bluetooth aktif: tanya lokasi tiap terima file dari HP.'
+          : 'Auto Simpan aktif: file langsung masuk ke folder aktif.'
+      );
+    } catch {
+      notify('Gagal mengubah mode konfirmasi.');
+    }
+  }
+
+  async function handlePickApprovalFolder() {
+    setPickingFolder(true);
+    try {
+      const result = await pickHostFolder(baseUrl);
+      if (!result.cancelled) {
+        setApprovalDir(result.downloadDir);
+        setServerInfo((prev) => (prev ? { ...prev, downloadDir: result.downloadDir } : prev));
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal memilih folder.');
+    } finally {
+      setPickingFolder(false);
+    }
+  }
+
+  async function handleAcceptIncomingApproval() {
+    if (!activeApproval || approvalBusy) return;
+    setApprovalBusy(true);
+    try {
+      const res = await acceptTransferApproval(baseUrl, activeApproval.id, approvalDir);
+      setServerInfo((prev) => (prev ? { ...prev, downloadDir: res.downloadDir } : prev));
+      setApprovalQueue((prev) => prev.filter((a) => a.id !== activeApproval.id));
+      notify(`Menerima file ke ${res.downloadDir}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal menyetujui file masuk.');
+    } finally {
+      setApprovalBusy(false);
+    }
+  }
+
+  async function handleDeclineIncomingApproval() {
+    if (!activeApproval || approvalBusy) return;
+    setApprovalBusy(true);
+    try {
+      await declineTransferApproval(baseUrl, activeApproval.id);
+      setApprovalQueue((prev) => prev.filter((a) => a.id !== activeApproval.id));
+      notify('Pengiriman file ditolak.');
+    } catch {
+      setApprovalQueue((prev) => prev.filter((a) => a.id !== activeApproval.id));
+    } finally {
+      setApprovalBusy(false);
     }
   }
 
@@ -557,7 +719,10 @@ export function App() {
             token={token}
             isHost={Boolean(serverInfo?.isHost)}
             downloadDir={serverInfo?.downloadDir}
+            askBeforeReceive={serverInfo?.askBeforeReceive}
+            waitingApproval={waitingApproval}
             pickingFolder={pickingFolder}
+            onToggleAskBeforeReceive={handleToggleAskBeforeReceive}
             onPickFolder={handlePickFolder}
             onOpenFolderModal={() => {
               setFolderDraft(serverInfo?.downloadDir ?? '');
@@ -786,6 +951,90 @@ export function App() {
             </button>
           </div>
         </form>
+      </dialog>
+
+      {/* Bluetooth-style Incoming File & Folder Selection Modal */}
+      <dialog
+        ref={approvalDialogRef}
+        className="tactile-dialog"
+        aria-labelledby="approval-dialog-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          handleDeclineIncomingApproval();
+        }}
+        onClose={() => {
+          if (approvalDialogRef.current) approvalDialogRef.current.returnValue = '';
+        }}
+      >
+        <h2 id="approval-dialog-title" className="dialog-title">
+          Terima File dari {activeApproval?.senderName ?? 'Perangkat'}?
+        </h2>
+        {activeApproval?.fileSummary && (
+          <div className="folder-bar" style={{ marginTop: '8px' }}>
+            <div style={{ width: '100%' }}>
+              <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>
+                {activeApproval.fileSummary.count} file •{' '}
+                <span className="mono">{formatBytes(activeApproval.fileSummary.totalBytes)}</span>
+              </div>
+              <div className="panel-kicker" style={{ marginTop: '4px' }}>
+                {activeApproval.fileSummary.names.join(', ')}
+                {activeApproval.fileSummary.count > activeApproval.fileSummary.names.length
+                  ? ' ...'
+                  : ''}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div style={{ marginTop: '12px' }}>
+          <span className="panel-kicker" style={{ display: 'block' }}>
+            Simpan ke folder:
+          </span>
+          <div className="folder-path mono" style={{ margin: '6px 0' }} title={approvalDir}>
+            {approvalDir || serverInfo?.downloadDir}
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
+            <button
+              type="button"
+              className="btn btn-subtle"
+              disabled={pickingFolder}
+              onClick={handlePickApprovalFolder}
+            >
+              {pickingFolder ? 'Membuka...' : 'Pilih Folder...'}
+            </button>
+            {(serverInfo?.folderPresets ?? []).slice(0, 3).map((preset) => (
+              <button
+                key={preset.path}
+                type="button"
+                className="btn"
+                style={{ fontSize: '0.78rem', minBlockSize: '34px', padding: '4px 10px' }}
+                onClick={() => setApprovalDir(preset.path)}
+              >
+                {preset.label.replace(' / TactileDrop', '')}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="dialog-actions">
+          <button
+            type="button"
+            className="btn"
+            disabled={approvalBusy}
+            onClick={handleDeclineIncomingApproval}
+          >
+            Tolak
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            autoFocus
+            disabled={approvalBusy}
+            onClick={handleAcceptIncomingApproval}
+          >
+            {approvalBusy ? 'Menyimpan...' : 'Terima & Simpan'}
+          </button>
+        </div>
       </dialog>
 
       {/* Toast Live Region */}

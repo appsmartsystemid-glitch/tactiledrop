@@ -52,6 +52,20 @@ export interface FolderPreset {
   path: string;
 }
 
+export interface IncomingApprovalRequest {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderIp: string;
+  kind: 'pair' | 'files';
+  fileSummary?: {
+    count: number;
+    totalBytes: number;
+    names: string[];
+  };
+  createdAt: number;
+}
+
 export interface ServerInfoResponse {
   protocol: string;
   deviceId: string;
@@ -59,6 +73,7 @@ export interface ServerInfoResponse {
   port: number;
   isHost: boolean;
   requirePin: boolean;
+  askBeforeReceive?: boolean;
   pairingPin?: string;
   hostToken?: string;
   lanAddresses: LanAddress[];
@@ -66,6 +81,7 @@ export interface ServerInfoResponse {
   maxFileSizeMb: number;
   downloadDir?: string;
   folderPresets?: FolderPreset[];
+  pendingApprovals?: IncomingApprovalRequest[];
   radarPeers: RadarPeer[];
   webPeers: WebPeer[];
   files: SharedFileItem[];
@@ -117,8 +133,18 @@ export async function verifyPairingPin(
 
 export async function updateHostSettings(
   baseUrl: string,
-  patch: { requirePin?: boolean; deviceName?: string; downloadDir?: string }
-): Promise<{ requirePin: boolean; deviceName: string; downloadDir?: string }> {
+  patch: {
+    requirePin?: boolean;
+    askBeforeReceive?: boolean;
+    deviceName?: string;
+    downloadDir?: string;
+  }
+): Promise<{
+  requirePin: boolean;
+  askBeforeReceive?: boolean;
+  deviceName: string;
+  downloadDir?: string;
+}> {
   const res = await fetch(`${baseUrl}/api/settings`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -129,6 +155,75 @@ export async function updateHostSettings(
     throw new Error(data.error || 'Gagal memperbarui pengaturan.');
   }
   return data;
+}
+
+export async function requestTransferApproval(params: {
+  baseUrl: string;
+  token: string | null;
+  senderName: string;
+  senderId: string;
+  targetPeerId?: string;
+  files: File[];
+}): Promise<{ approvalRequired: boolean; accepted?: boolean; approvalId: string }> {
+  const res = await fetch(`${params.baseUrl}/api/transfer/request`, {
+    method: 'POST',
+    headers: buildHeaders(params.token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      senderName: params.senderName,
+      senderId: params.senderId,
+      targetPeerId: params.targetPeerId,
+      files: params.files.map((f) => ({ name: f.name, size: f.size }))
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal meminta persetujuan pengiriman.');
+  }
+  return data;
+}
+
+export async function pollTransferApproval(
+  baseUrl: string,
+  token: string | null,
+  approvalId: string
+): Promise<{ id: string; status: 'pending' | 'accepted' | 'declined' }> {
+  const res = await fetch(`${baseUrl}/api/transfer/approval/${approvalId}`, {
+    headers: buildHeaders(token)
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memeriksa status persetujuan.');
+  }
+  return data;
+}
+
+export async function acceptTransferApproval(
+  baseUrl: string,
+  approvalId: string,
+  downloadDir?: string
+): Promise<{ accepted: boolean; downloadDir: string }> {
+  const res = await fetch(`${baseUrl}/api/transfer/approval/${approvalId}/accept`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(downloadDir ? { downloadDir } : {})
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menerima transfer.');
+  }
+  return data;
+}
+
+export async function declineTransferApproval(
+  baseUrl: string,
+  approvalId: string
+): Promise<void> {
+  const res = await fetch(`${baseUrl}/api/transfer/approval/${approvalId}/decline`, {
+    method: 'POST'
+  });
+  if (!res.ok) {
+    throw new Error('Gagal menolak transfer.');
+  }
 }
 
 export async function pickHostFolder(
@@ -157,6 +252,7 @@ export function uploadFilesWithProgress(params: {
   senderId: string;
   targetPeerId?: string;
   targetPeerName?: string;
+  approvalId?: string;
   onProgress: (ev: UploadProgressEvent) => void;
 }): Promise<{ uploaded: SharedFileItem[] }> {
   return new Promise((resolve, reject) => {
@@ -166,6 +262,7 @@ export function uploadFilesWithProgress(params: {
     });
     if (params.targetPeerId) query.set('targetPeerId', params.targetPeerId);
     if (params.targetPeerName) query.set('targetPeerName', params.targetPeerName);
+    if (params.approvalId) query.set('approvalId', params.approvalId);
 
     const form = new FormData();
     for (const file of params.files) {

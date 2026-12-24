@@ -217,3 +217,120 @@ test('validateDownloadDir rejects unsafe system paths and allows custom director
     fs.rmSync(dirB, { recursive: true, force: true });
   }
 });
+
+test('Bluetooth-style approval requires Desktop accept and saves to chosen folder', async () => {
+  const dirDefault = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-bt-def-'));
+  const dirChosen = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-bt-chosen-'));
+  const config: ServerConfig = {
+    port: 0,
+    host: '127.0.0.1',
+    discoveryPort: 0,
+    discoveryMulticastGroup: '239.255.47.47',
+    deviceId: 'test-device-bt',
+    deviceName: 'Desktop Bluetooth Test',
+    sessionSecret: 'test-secret-0123456789abcdef0123456789',
+    downloadDir: dirDefault,
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    allowedOrigins: []
+  };
+
+  const ctx = await createServer(config, {
+    enableDiscovery: false,
+    persistSettings: false,
+    askBeforeReceive: true
+  });
+
+  try {
+    const pairRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/pair/verify',
+      remoteAddress: '192.168.1.99',
+      payload: { pin: ctx.pairingPin, deviceName: 'HP Tamu', platform: 'android' }
+    });
+    assert.equal(pairRes.statusCode, 200);
+    const token = pairRes.json().token as string;
+
+    const boundary = '----TactileBT';
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="surat.pdf"\r\nContent-Type: application/pdf\r\n\r\n`),
+      Buffer.from('PDFBYTES'),
+      Buffer.from(`\r\n--${boundary}--\r\n`)
+    ]);
+
+    // Direct upload without approval must fail when askBeforeReceive=true
+    const unapprovedUpload = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/upload',
+      remoteAddress: '192.168.1.99',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': `multipart/form-data; boundary=${boundary}`
+      },
+      payload: body
+    });
+    assert.equal(unapprovedUpload.statusCode, 403);
+
+    // HP requests approval
+    const reqRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/transfer/request',
+      remoteAddress: '192.168.1.99',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        senderName: 'HP Tamu',
+        senderId: 'hp-tamu-1',
+        files: [{ name: 'surat.pdf', size: 8 }]
+      }
+    });
+    assert.equal(reqRes.statusCode, 200);
+    const { approvalId, approvalRequired } = reqRes.json();
+    assert.equal(approvalRequired, true);
+
+    // Remote cannot self-approve
+    const selfAccept = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/transfer/approval/${approvalId}/accept`,
+      remoteAddress: '192.168.1.99',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { downloadDir: dirChosen }
+    });
+    assert.equal(selfAccept.statusCode, 403);
+
+    // Desktop accepts and selects dirChosen
+    const hostAccept = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/transfer/approval/${approvalId}/accept`,
+      payload: { downloadDir: dirChosen }
+    });
+    assert.equal(hostAccept.statusCode, 200);
+    assert.equal(hostAccept.json().downloadDir, path.resolve(dirChosen));
+
+    // HP polls status -> accepted
+    const pollRes = await ctx.app.inject({
+      method: 'GET',
+      url: `/api/transfer/approval/${approvalId}`,
+      remoteAddress: '192.168.1.99',
+      headers: { authorization: `Bearer ${token}` }
+    });
+    assert.equal(pollRes.json().status, 'accepted');
+
+    // HP uploads with approvalId -> lands in dirChosen
+    const approvedUpload = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/upload?approvalId=${encodeURIComponent(approvalId)}&senderName=HP%20Tamu`,
+      remoteAddress: '192.168.1.99',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': `multipart/form-data; boundary=${boundary}`
+      },
+      payload: body
+    });
+    assert.equal(approvedUpload.statusCode, 200);
+    assert.equal(fs.existsSync(path.join(dirChosen, 'surat.pdf')), true);
+    assert.equal(fs.existsSync(path.join(dirDefault, 'surat.pdf')), false);
+  } finally {
+    await ctx.app.close();
+    fs.rmSync(dirDefault, { recursive: true, force: true });
+    fs.rmSync(dirChosen, { recursive: true, force: true });
+  }
+});
