@@ -7,7 +7,9 @@ import {
   Moon,
   Power,
   QrCode,
-  Sun
+  ShieldCheck,
+  Sun,
+  X
 } from 'lucide-react';
 import {
   acceptTransferApproval,
@@ -120,6 +122,13 @@ export function App() {
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [shuttingDown, setShuttingDown] = useState(false);
+  const [lanNoticeDismissed, setLanNoticeDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('tactiledrop-lan-notice-dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [hubUrlInput, setHubUrlInput] = useState(baseUrl);
   const [selectedTarget, setSelectedTarget] = useState<SelectedTarget>({
     kind: 'hub',
@@ -726,6 +735,35 @@ export function App() {
           )}
         </div>
       </header>
+
+      {/* Reassuring local-network notice for non-localhost mobile/client browsers */}
+      {serverInfo && !serverInfo.isHost && !isNative && !lanNoticeDismissed && (
+        <div className="lan-trust-banner" role="note" aria-label="Informasi keamanan koneksi lokal">
+          <div className="lan-trust-icon" aria-hidden="true">
+            <ShieldCheck size={16} />
+          </div>
+          <p className="lan-trust-text">
+            <strong>Jalur Lokal Offline</strong> — File dikirim langsung lewat Wi-Fi/Hotspot tanpa
+            lewat internet. Label <em>“Tidak aman”</em> dari browser muncul normal untuk alamat IP
+            lokal (<code>http://</code>).
+          </p>
+          <button
+            type="button"
+            className="lan-trust-close"
+            onClick={() => {
+              setLanNoticeDismissed(true);
+              try {
+                sessionStorage.setItem('tactiledrop-lan-notice-dismissed', '1');
+              } catch {
+                // Ignore storage errors
+              }
+            }}
+            aria-label="Tutup pemberitahuan koneksi lokal"
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Mobile Top Segmented Switcher */}
       <div className="segmented-bar mobile-tabs" role="tablist" aria-label="Menu utama seluler">
