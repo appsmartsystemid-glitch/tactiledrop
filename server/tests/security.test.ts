@@ -7,6 +7,7 @@ import { validateDownloadDir, type ServerConfig } from '../src/config.js';
 import {
   extractSafeUrls,
   generatePairingPin,
+  isPathInsideRoot,
   resolveSafeDownloadPath,
   sanitizeFilename,
   sanitizePlainText,
@@ -144,6 +145,11 @@ test('Server enforces PIN auth, streams file upload/download, and handles WA tex
 test('validateDownloadDir rejects unsafe system paths and allows custom directory switching', async () => {
   assert.throws(() => validateDownloadDir('relative/path'));
   assert.throws(() => validateDownloadDir('C:\\Windows\\System32'));
+  if (fs.existsSync('D:\\')) {
+    assert.equal(validateDownloadDir('D:\\'), 'D:\\');
+    assert.equal(isPathInsideRoot('D:\\foto.jpg', 'D:\\'), true);
+    assert.equal(resolveSafeDownloadPath('D:\\', 'foto.jpg').fullPath, 'D:\\foto.jpg');
+  }
 
   const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-a-'));
   const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-b-'));

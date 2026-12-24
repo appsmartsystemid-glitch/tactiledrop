@@ -39,6 +39,13 @@ export function sanitizeFilename(rawName: string): string {
   return `${safeName}${safeExt}`;
 }
 
+export function isPathInsideRoot(candidatePath: string, rootDir: string): boolean {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+  const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+  return resolvedCandidate !== resolvedRoot && resolvedCandidate.startsWith(prefix);
+}
+
 /**
  * Resolves a guaranteed unique destination path inside downloadDir,
  * verifying boundary containment to prevent path traversal.
@@ -57,7 +64,7 @@ export function resolveSafeDownloadPath(
       attempt === 0 ? sanitized : `${parsed.name} (${attempt})${parsed.ext}`;
     const candidatePath = path.resolve(root, candidateName);
 
-    if (!candidatePath.startsWith(root + path.sep)) {
+    if (!isPathInsideRoot(candidatePath, root)) {
       throw new Error('Unsafe path resolution rejected');
     }
 

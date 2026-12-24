@@ -97,7 +97,9 @@ export function validateDownloadDir(rawPath: string): string {
     }
   }
 
-  fs.mkdirSync(resolved, { recursive: true });
+  if (!fs.existsSync(resolved)) {
+    fs.mkdirSync(resolved, { recursive: true });
+  }
   const stat = fs.statSync(resolved);
   if (!stat.isDirectory()) {
     throw new Error('Target yang dipilih bukan folder.');

@@ -26,6 +26,7 @@ import {
 import { DiscoveryService } from './discovery.js';
 import {
   generatePairingPin,
+  isPathInsideRoot,
   resolveSafeDownloadPath,
   sanitizeFilename,
   sanitizePlainText,
@@ -783,7 +784,7 @@ export async function createServer(
     const resolvedFile = path.resolve(record.diskPath);
     if (
       !allowedDownloadRoots.has(resolvedRoot) ||
-      !resolvedFile.startsWith(resolvedRoot + path.sep) ||
+      !isPathInsideRoot(resolvedFile, resolvedRoot) ||
       !fs.existsSync(resolvedFile)
     ) {
       return reply.code(404).send({ error: 'File sudah tidak tersedia di penyimpanan.' });

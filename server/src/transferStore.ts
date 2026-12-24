@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { extractSafeUrls, sanitizePlainText } from './security.js';
+import { extractSafeUrls, isPathInsideRoot, sanitizePlainText } from './security.js';
 
 export type TransferDirection = 'incoming' | 'outgoing' | 'relay';
 
@@ -91,7 +91,7 @@ export class TransferStore {
     const items: PublicFileRecord[] = [];
     for (const record of this.files.values()) {
       const resolvedPath = path.resolve(record.diskPath);
-      const isInsideAllowed = roots.some((root) => resolvedPath.startsWith(root + path.sep));
+      const isInsideAllowed = roots.some((root) => isPathInsideRoot(resolvedPath, root));
       if (isInsideAllowed && fs.existsSync(resolvedPath)) {
         items.push(this.toPublicFile(record));
       }
