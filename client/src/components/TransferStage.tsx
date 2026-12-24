@@ -5,11 +5,9 @@ import {
   File as FileIcon,
   FileText,
   Film,
-  FolderCog,
   FolderOpen,
   Image as ImageIcon,
   Music,
-  Send,
   Trash2,
   UploadCloud
 } from 'lucide-react';
@@ -27,9 +25,8 @@ interface TransferStageProps {
   downloadDir?: string;
   askBeforeReceive?: boolean;
   waitingApproval?: boolean;
-  pickingFolder?: boolean;
   onToggleAskBeforeReceive: () => Promise<void>;
-  onPickFolder: () => Promise<void> | void;
+  onPickFolder: () => void;
   onOpenFolderModal: () => void;
   onOpenFolderExplorer: () => Promise<void>;
   onUploadFiles: (files: File[]) => Promise<void>;
@@ -40,14 +37,14 @@ interface TransferStageProps {
 
 function FileCategoryIcon({ mimeType, name }: { mimeType: string; name: string }) {
   const lower = name.toLowerCase();
-  if (mimeType.startsWith('image/')) return <ImageIcon size={18} aria-hidden="true" />;
-  if (mimeType.startsWith('video/')) return <Film size={18} aria-hidden="true" />;
-  if (mimeType.startsWith('audio/')) return <Music size={18} aria-hidden="true" />;
-  if (/\.(zip|rar|7z|tar|gz)$/.test(lower)) return <Archive size={18} aria-hidden="true" />;
+  if (mimeType.startsWith('image/')) return <ImageIcon size={17} aria-hidden="true" />;
+  if (mimeType.startsWith('video/')) return <Film size={17} aria-hidden="true" />;
+  if (mimeType.startsWith('audio/')) return <Music size={17} aria-hidden="true" />;
+  if (/\.(zip|rar|7z|tar|gz)$/.test(lower)) return <Archive size={17} aria-hidden="true" />;
   if (/\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt)$/.test(lower)) {
-    return <FileText size={18} aria-hidden="true" />;
+    return <FileText size={17} aria-hidden="true" />;
   }
-  return <FileIcon size={18} aria-hidden="true" />;
+  return <FileIcon size={17} aria-hidden="true" />;
 }
 
 export function TransferStage({
@@ -61,7 +58,6 @@ export function TransferStage({
   downloadDir,
   askBeforeReceive,
   waitingApproval,
-  pickingFolder,
   onToggleAskBeforeReceive,
   onPickFolder,
   onOpenFolderModal,
@@ -115,19 +111,7 @@ export function TransferStage({
   }
 
   return (
-    <section className="panel" aria-labelledby="transfer-heading">
-      <div className="panel-head">
-        <div>
-          <h2 id="transfer-heading" className="panel-title">
-            <Send size={18} aria-hidden="true" />
-            Kirim File & Media ke {targetName}
-          </h2>
-          <span className="panel-kicker">
-            Tarik & lepas file apa saja, atau pilih langsung dari galeri/folder
-          </span>
-        </div>
-      </div>
-
+    <div>
       <div
         className={`dropzone ${dragging ? 'dragging' : ''}`}
         onDragEnter={handleDragEnter}
@@ -135,12 +119,12 @@ export function TransferStage({
         onDragOver={handleDragOver}
         onDrop={handleDrop}
       >
-        <UploadCloud size={30} style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-        <div style={{ fontWeight: 700, marginTop: '8px' }}>
-          {dragging ? 'Lepaskan file untuk langsung mengirim' : 'Siap Mengirim Tanpa Kompresi'}
+        <UploadCloud size={26} style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
+        <div style={{ fontWeight: 700, fontSize: '0.96rem', marginTop: '6px' }}>
+          {dragging ? 'Lepaskan untuk mengirim' : `Kirim ke ${targetName}`}
         </div>
         <div className="panel-kicker">
-          Foto asli, video HD, dokumen, APK, hingga arsip besar
+          Foto asli, video, dokumen, atau file apa saja tanpa kompresi
         </div>
 
         <input
@@ -165,20 +149,20 @@ export function TransferStage({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={uploading}
+            disabled={uploading || waitingApproval}
             onClick={() => mediaInputRef.current?.click()}
           >
             <ImageIcon size={16} aria-hidden="true" />
-            Pilih Foto & Video
+            Foto & Video
           </button>
           <button
             type="button"
             className="btn"
-            disabled={uploading}
+            disabled={uploading || waitingApproval}
             onClick={() => fileInputRef.current?.click()}
           >
             <FileIcon size={16} aria-hidden="true" />
-            Pilih File Lainnya
+            Pilih File
           </button>
         </div>
       </div>
@@ -186,8 +170,8 @@ export function TransferStage({
       {waitingApproval && (
         <div className="transfer-progress-box" role="status" aria-live="polite">
           <div className="progress-header">
-            <span>Menunggu Desktop memilih folder & menerima file...</span>
-            <span className="mono">Bluetooth Mode</span>
+            <span>Menunggu Desktop memilih folder & menerima...</span>
+            <span className="mono">Menunggu</span>
           </div>
           <progress
             className="tactile-progress"
@@ -216,28 +200,27 @@ export function TransferStage({
       {isHost && downloadDir && (
         <div className="folder-bar">
           <div className="folder-path-wrap">
-            <span className="panel-kicker">Lokasi Simpan File Masuk (HP → Desktop)</span>
+            <span className="panel-kicker">Simpan ke:</span>
             <div className="folder-path mono" title={downloadDir}>
               {downloadDir}
             </div>
           </div>
           <div className="folder-actions">
+            <button type="button" className="btn btn-subtle btn-sm" onClick={onPickFolder}>
+              <FolderOpen size={14} aria-hidden="true" />
+              Ubah
+            </button>
             <button
               type="button"
-              className="btn btn-subtle"
-              disabled={pickingFolder}
-              onClick={onPickFolder}
+              className="btn btn-sm"
+              onClick={onOpenFolderModal}
+              aria-label="Ketik path folder manual"
             >
-              <FolderOpen size={15} aria-hidden="true" />
-              {pickingFolder ? 'Membuka...' : 'Pilih Folder'}
-            </button>
-            <button type="button" className="btn" onClick={onOpenFolderModal}>
-              <FolderCog size={15} aria-hidden="true" />
-              Preset / Path
+              Path
             </button>
             <button
               type="button"
-              className="btn"
+              className="btn btn-sm"
               onClick={onOpenFolderExplorer}
               aria-label="Buka folder simpan di Windows Explorer"
             >
@@ -245,26 +228,26 @@ export function TransferStage({
             </button>
             <button
               type="button"
-              className="btn"
+              className="btn btn-sm"
               aria-pressed={Boolean(askBeforeReceive)}
               onClick={onToggleAskBeforeReceive}
             >
-              {askBeforeReceive ? 'Tanya Lokasi: Aktif' : 'Auto Simpan'}
+              {askBeforeReceive ? 'Tanya Lokasi: On' : 'Auto Simpan'}
             </button>
           </div>
         </div>
       )}
 
-      <div style={{ marginTop: '18px' }}>
-        <div className="panel-head" style={{ marginBottom: '8px' }}>
-          <h3 className="panel-title" style={{ fontSize: '0.88rem' }}>
-            Riwayat & File Siap Unduh ({files.length})
+      <div style={{ marginTop: '16px' }}>
+        <div className="panel-head" style={{ marginBottom: '6px' }}>
+          <h3 className="panel-title" style={{ fontSize: '0.84rem' }}>
+            File Sesi Ini ({files.length})
           </h3>
         </div>
 
         {files.length === 0 ? (
-          <p className="panel-kicker" style={{ margin: '8px 0 0' }}>
-            Belum ada file di sesi ini. Kirim dari HP atau Desktop untuk melihatnya di sini.
+          <p className="panel-kicker" style={{ margin: '6px 0 0' }}>
+            Belum ada file yang dikirim.
           </p>
         ) : (
           <ul className="ledger-list">
@@ -289,21 +272,20 @@ export function TransferStage({
                     <a
                       href={buildDownloadHref(file)}
                       download={file.name}
-                      className="btn btn-subtle"
-                      style={{ minBlockSize: '34px', padding: '5px 10px', textDecoration: 'none' }}
+                      className="btn btn-subtle btn-sm"
+                      style={{ textDecoration: 'none' }}
                       aria-label={`Unduh ${file.name}`}
                     >
-                      <Download size={15} aria-hidden="true" />
+                      <Download size={14} aria-hidden="true" />
                       Unduh
                     </a>
                     <button
                       type="button"
                       className="btn btn-icon"
-                      style={{ minBlockSize: '34px', minInlineSize: '34px' }}
                       onClick={() => onDeleteFile(file.id)}
                       aria-label={`Hapus ${file.name}`}
                     >
-                      <Trash2 size={15} aria-hidden="true" />
+                      <Trash2 size={14} aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -312,6 +294,6 @@ export function TransferStage({
           </ul>
         )}
       </div>
-    </section>
+    </div>
   );
 }

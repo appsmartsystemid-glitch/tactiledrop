@@ -136,9 +136,9 @@ export function getFolderPresets(): FolderPreset[] {
   ];
   if (home) {
     presets.push(
-      { label: 'Downloads / TactileDrop', path: path.join(home, 'Downloads', 'TactileDrop') },
-      { label: 'Pictures / TactileDrop', path: path.join(home, 'Pictures', 'TactileDrop') },
-      { label: 'Desktop / TactileDrop', path: path.join(home, 'Desktop', 'TactileDrop') }
+      { label: 'Downloads / HayyanDrop', path: path.join(home, 'Downloads', 'HayyanDrop') },
+      { label: 'Pictures / HayyanDrop', path: path.join(home, 'Pictures', 'HayyanDrop') },
+      { label: 'Desktop / HayyanDrop', path: path.join(home, 'Desktop', 'HayyanDrop') }
     );
   }
   return presets;
@@ -176,7 +176,7 @@ export function loadConfig(): ServerConfig {
     (saved.deviceName ?? '').trim() ||
     (process.env.DEVICE_NAME ?? '').trim() ||
     os.hostname() ||
-    'TactileDrop Hub';
+    'HayyanDrop Hub';
   const deviceId = crypto
     .createHash('sha256')
     .update(`${os.hostname()}-${os.userInfo().username}-${port}`)

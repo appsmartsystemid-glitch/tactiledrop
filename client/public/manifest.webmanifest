@@ -1,7 +1,7 @@
 {
-  "name": "TactileDrop",
-  "short_name": "TactileDrop",
-  "description": "Transfer file, media, dan copy-paste teks WA super cepat 100% offline di jaringan lokal.",
+  "name": "HayyanDrop",
+  "short_name": "HayyanDrop",
+  "description": "Transfer file, media, dan copy-paste teks WA cepat 100% offline di jaringan lokal.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#F3F1EC",

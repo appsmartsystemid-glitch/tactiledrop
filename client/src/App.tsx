@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileUp,
-  Image as ImageIcon,
+  Laptop,
   Lock,
   MessageSquareText,
   Moon,
   QrCode,
-  Radio,
   Sun,
   Zap
 } from 'lucide-react';
@@ -106,8 +105,11 @@ export function App() {
     getStoredColorScheme
   );
 
+  // Unified tab state: workspaceTab controls right panel (Files | WA Text), mobileTab also supports 'connect'
+  const [workspaceTab, setWorkspaceTab] = useState<'files' | 'text'>('files');
+  const [mobileTab, setMobileTab] = useState<'files' | 'text' | 'connect'>('files');
+
   const [nativeRunning, setNativeRunning] = useState(false);
-  const [pickingFolder, setPickingFolder] = useState(false);
   const [folderDraft, setFolderDraft] = useState('');
   const [folderError, setFolderError] = useState('');
   const [approvalQueue, setApprovalQueue] = useState<IncomingApprovalRequest[]>([]);
@@ -120,7 +122,7 @@ export function App() {
   const [selectedTarget, setSelectedTarget] = useState<SelectedTarget>({
     kind: 'hub',
     id: 'hub',
-    name: 'Semua Perangkat (Hub Bersama)'
+    name: 'Semua Perangkat'
   });
 
   const pinDialogRef = useRef<HTMLDialogElement>(null);
@@ -141,7 +143,6 @@ export function App() {
     }, 3200);
   }, []);
 
-  // Sync <meta name="color-scheme">
   useEffect(() => {
     const meta = document.querySelector('meta[name="color-scheme"]');
     if (meta) meta.setAttribute('content', colorScheme);
@@ -179,6 +180,10 @@ export function App() {
         if (info.pendingApprovals && info.pendingApprovals.length > 0) {
           setApprovalQueue(info.pendingApprovals);
         }
+      } else {
+        setSelectedTarget((prev) =>
+          prev.kind === 'hub' ? { kind: 'hub', id: 'hub', name: info.deviceName } : prev
+        );
       }
 
       if (!info.isHost && info.requirePin && !token) {
@@ -249,7 +254,6 @@ export function App() {
     }
   }, [activeApproval, serverInfo?.downloadDir, serverInfo?.isHost]);
 
-  // WebSocket real-time state sync
   useEffect(() => {
     if (!serverInfo) return;
     if (!serverInfo.isHost && serverInfo.requirePin && !token) return;
@@ -332,6 +336,13 @@ export function App() {
     };
   }, [baseUrl, clientId, myName, notify, serverInfo?.isHost, serverInfo?.requirePin, token]);
 
+  function selectTab(next: 'files' | 'text' | 'connect') {
+    setMobileTab(next);
+    if (next === 'files' || next === 'text') {
+      setWorkspaceTab(next);
+    }
+  }
+
   async function handlePinSubmit(e: React.FormEvent) {
     e.preventDefault();
     setPinError('');
@@ -402,7 +413,7 @@ export function App() {
           const accepted = await waitForApprovalDecision(req.approvalId);
           setWaitingApproval(false);
           if (!accepted) {
-            notify('Pengiriman ditolak atau dibatalkan oleh Desktop.');
+            notify('Pengiriman ditolak oleh Desktop.');
             return;
           }
         }
@@ -463,7 +474,7 @@ export function App() {
           targetPeerId: selectedTarget.kind === 'web-peer' ? selectedTarget.id : undefined
         });
       }
-      notify('Teks WA berhasil dikirim.');
+      notify('Teks WA terkirim.');
       await loadHub();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal mengirim teks.');
@@ -497,7 +508,7 @@ export function App() {
         requirePin: !serverInfo.requirePin
       });
       setServerInfo((prev) => (prev ? { ...prev, requirePin: updated.requirePin } : prev));
-      notify(updated.requirePin ? 'Kunci PIN diaktifkan.' : 'Kunci PIN dimatikan.');
+      notify(updated.requirePin ? 'Kunci PIN aktif.' : 'Kunci PIN mati.');
     } catch {
       notify('Gagal mengubah status PIN.');
     }
@@ -510,7 +521,6 @@ export function App() {
   }
 
   async function handleNativeWindowsDialogFallback() {
-    setPickingFolder(true);
     try {
       const result = await pickHostFolder(baseUrl);
       if (!result.cancelled) {
@@ -522,8 +532,6 @@ export function App() {
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal memilih folder.');
-    } finally {
-      setPickingFolder(false);
     }
   }
 
@@ -560,8 +568,8 @@ export function App() {
       );
       notify(
         updated.askBeforeReceive
-          ? 'Mode Bluetooth aktif: tanya lokasi tiap terima file dari HP.'
-          : 'Auto Simpan aktif: file langsung masuk ke folder aktif.'
+          ? 'Mode Bluetooth aktif: tanya folder tiap terima file.'
+          : 'Auto Simpan aktif.'
       );
     } catch {
       notify('Gagal mengubah mode konfirmasi.');
@@ -640,32 +648,37 @@ export function App() {
     notify(`Menghubungkan ke ${trimmed}`);
   }
 
+  const peerCount = (serverInfo?.radarPeers.length ?? 0) + (serverInfo?.webPeers.length ?? 0);
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-lockup">
           <div className="brand-mark" aria-hidden="true">
-            <Zap size={20} />
+            <Zap size={18} />
           </div>
-          <div>
-            <h1 className="brand-title">TactileDrop</h1>
-            <p className="brand-subtitle">Transfer Offline Cepat • File, Media & Teks WA</p>
+          <div className="brand-title-row">
+            <h1 className="brand-title">HayyanDrop</h1>
+            <span className={`status-pill ${wsConnected ? 'live' : ''}`}>
+              <span className="status-dot" aria-hidden="true" />
+              {wsConnected
+                ? peerCount > 0
+                  ? `${peerCount} terhubung`
+                  : 'Siap'
+                : 'Menghubungkan'}
+            </span>
           </div>
         </div>
 
         <div className="topbar-controls">
-          <span className={`pill-badge ${wsConnected ? 'live' : ''}`}>
-            <span className="status-dot" aria-hidden="true" />
-            {wsConnected ? 'Terhubung Lokal' : 'Menghubungkan'}
-          </span>
-
           <button
             type="button"
-            className="btn"
+            className="btn btn-sm"
             onClick={() => connectDialogRef.current?.showModal()}
+            aria-label="Ubah nama perangkat atau alamat hub"
           >
-            <Radio size={15} aria-hidden="true" />
-            Ganti Hub / Nama
+            <Laptop size={14} aria-hidden="true" />
+            <span>{myName}</span>
           </button>
 
           <button
@@ -675,30 +688,74 @@ export function App() {
             aria-label="Ubah tema terang atau gelap"
           >
             {colorScheme === 'dark' ? (
-              <Sun size={17} aria-hidden="true" />
+              <Sun size={16} aria-hidden="true" />
             ) : (
-              <Moon size={17} aria-hidden="true" />
+              <Moon size={16} aria-hidden="true" />
             )}
           </button>
         </div>
       </header>
 
+      {/* Mobile Top Segmented Switcher */}
+      <div className="segmented-bar mobile-tabs" role="tablist" aria-label="Menu utama seluler">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'files'}
+          className="seg-btn"
+          onClick={() => selectTab('files')}
+        >
+          <FileUp size={15} aria-hidden="true" />
+          <span>File</span>
+          {files.length > 0 && <span className="seg-count mono">{files.length}</span>}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'text'}
+          className="seg-btn"
+          onClick={() => selectTab('text')}
+        >
+          <MessageSquareText size={15} aria-hidden="true" />
+          <span>Teks WA</span>
+          {clips.length > 0 && <span className="seg-count mono">{clips.length}</span>}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'connect'}
+          className="seg-btn"
+          onClick={() => selectTab('connect')}
+        >
+          <QrCode size={15} aria-hidden="true" />
+          <span>Koneksi</span>
+        </button>
+      </div>
+
       <main className="studio-grid">
-        <div className="stack-col">
+        {/* Left Column: Unified Connection & QR Panel */}
+        <section
+          className={`panel ${mobileTab !== 'connect' ? 'hide-on-mobile-inactive' : ''}`}
+          aria-label="Koneksi dan perangkat"
+        >
           <RadarPanel
-            myDeviceName={myName}
-            hostName={serverInfo?.deviceName ?? 'TactileDrop Hub'}
+            hostName={serverInfo?.deviceName ?? 'HayyanDrop Hub'}
             isHost={Boolean(serverInfo?.isHost)}
             isNativeApp={isNative}
             nativeRunning={nativeRunning}
             radarPeers={serverInfo?.radarPeers ?? []}
             webPeers={serverInfo?.webPeers ?? []}
             selectedTarget={selectedTarget}
-            onSelectTarget={setSelectedTarget}
+            onSelectTarget={(target) => {
+              setSelectedTarget(target);
+              selectTab('files');
+            }}
             onRefresh={loadHub}
             onToggleNativeHost={handleToggleNativeHost}
             onOpenConnectDialog={() => connectDialogRef.current?.showModal()}
           />
+
+          <hr className="section-divider" />
 
           <PairingDock
             lanAddresses={serverInfo?.lanAddresses ?? []}
@@ -708,96 +765,90 @@ export function App() {
             onTogglePinLock={handleTogglePinLock}
             onNotify={notify}
           />
-        </div>
+        </section>
 
-        <div className="stack-col">
-          <TransferStage
-            files={files}
-            targetName={selectedTarget.name}
-            uploadProgress={uploadProgress}
-            uploading={uploading}
-            baseUrl={baseUrl}
-            token={token}
-            isHost={Boolean(serverInfo?.isHost)}
-            downloadDir={serverInfo?.downloadDir}
-            askBeforeReceive={serverInfo?.askBeforeReceive}
-            waitingApproval={waitingApproval}
-            pickingFolder={pickingFolder}
-            onToggleAskBeforeReceive={handleToggleAskBeforeReceive}
-            onPickFolder={handlePickFolder}
-            onOpenFolderModal={() => {
-              setFolderDraft(serverInfo?.downloadDir ?? '');
-              setFolderError('');
-              folderDialogRef.current?.showModal();
-            }}
-            onOpenFolderExplorer={handleOpenFolderExplorer}
-            onUploadFiles={handleUploadFiles}
-            onDeleteFile={handleDeleteFile}
-            fileInputRef={fileInputRef}
-            mediaInputRef={mediaInputRef}
-          />
+        {/* Right Column: Clean Segmented Workspace (File & Media | Teks WA) */}
+        <section
+          className={`panel ${mobileTab === 'connect' ? 'hide-on-mobile-inactive' : ''}`}
+          aria-label="Area transfer file dan teks WA"
+        >
+          <div className="desktop-tabs-head">
+            <div className="segmented-bar" role="tablist" aria-label="Jenis transfer">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === 'files'}
+                className="seg-btn"
+                onClick={() => selectTab('files')}
+              >
+                <FileUp size={15} aria-hidden="true" />
+                <span>File & Media</span>
+                {files.length > 0 && <span className="seg-count mono">{files.length}</span>}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === 'text'}
+                className="seg-btn"
+                onClick={() => selectTab('text')}
+              >
+                <MessageSquareText size={15} aria-hidden="true" />
+                <span>Teks WA</span>
+                {clips.length > 0 && <span className="seg-count mono">{clips.length}</span>}
+              </button>
+            </div>
 
-          <WaClipboardCard
-            clips={clips}
-            targetName={selectedTarget.name}
-            sending={sendingText}
-            onSendText={handleSendText}
-            onDeleteClip={handleDeleteClip}
-            onNotify={notify}
-          />
-        </div>
+            <span className="panel-kicker">
+              Tujuan: <strong>{selectedTarget.name}</strong>
+            </span>
+          </div>
+
+          {workspaceTab === 'files' ? (
+            <TransferStage
+              files={files}
+              targetName={selectedTarget.name}
+              uploadProgress={uploadProgress}
+              uploading={uploading}
+              baseUrl={baseUrl}
+              token={token}
+              isHost={Boolean(serverInfo?.isHost)}
+              downloadDir={serverInfo?.downloadDir}
+              askBeforeReceive={serverInfo?.askBeforeReceive}
+              waitingApproval={waitingApproval}
+              onToggleAskBeforeReceive={handleToggleAskBeforeReceive}
+              onPickFolder={handlePickFolder}
+              onOpenFolderModal={() => {
+                setFolderDraft(serverInfo?.downloadDir ?? '');
+                setFolderError('');
+                folderDialogRef.current?.showModal();
+              }}
+              onOpenFolderExplorer={handleOpenFolderExplorer}
+              onUploadFiles={handleUploadFiles}
+              onDeleteFile={handleDeleteFile}
+              fileInputRef={fileInputRef}
+              mediaInputRef={mediaInputRef}
+            />
+          ) : (
+            <WaClipboardCard
+              clips={clips}
+              targetName={selectedTarget.name}
+              sending={sendingText}
+              onSendText={handleSendText}
+              onDeleteClip={handleDeleteClip}
+              onNotify={notify}
+            />
+          )}
+        </section>
       </main>
-
-      {/* Mobile Thumb-Zone Action Bar */}
-      <nav className="mobile-thumb-bar" aria-label="Aksi cepat perangkat seluler">
-        <button
-          type="button"
-          className="thumb-btn primary"
-          onClick={() => mediaInputRef.current?.click()}
-        >
-          <ImageIcon size={18} aria-hidden="true" />
-          <span>Media</span>
-        </button>
-        <button
-          type="button"
-          className="thumb-btn"
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <FileUp size={18} aria-hidden="true" />
-          <span>File</span>
-        </button>
-        <button
-          type="button"
-          className="thumb-btn"
-          onClick={() =>
-            document
-              .getElementById('wa-clipboard-section')
-              ?.scrollIntoView({ behavior: 'smooth' })
-          }
-        >
-          <MessageSquareText size={18} aria-hidden="true" />
-          <span>Teks WA</span>
-        </button>
-        <button
-          type="button"
-          className="thumb-btn"
-          onClick={() =>
-            document.getElementById('qr-heading')?.scrollIntoView({ behavior: 'smooth' })
-          }
-        >
-          <QrCode size={18} aria-hidden="true" />
-          <span>QR / PIN</span>
-        </button>
-      </nav>
 
       {/* PIN Verification Native Modal */}
       <dialog ref={pinDialogRef} className="tactile-dialog" aria-labelledby="pin-dialog-title">
         <h2 id="pin-dialog-title" className="dialog-title">
-          <Lock size={18} style={{ verticalAlign: 'text-bottom', marginRight: '6px' }} aria-hidden="true" />
+          <Lock size={17} style={{ verticalAlign: 'text-bottom', marginRight: '6px' }} aria-hidden="true" />
           Masukkan PIN Pairing
         </h2>
         <p className="panel-kicker">
-          Ketik 6-digit PIN yang tampil di layar Desktop Hub (atau scan ulang QR Code).
+          Ketik 6-digit PIN yang tampil di layar Desktop (atau scan QR Code).
         </p>
         <form onSubmit={handlePinSubmit}>
           <input
@@ -857,7 +908,7 @@ export function App() {
           />
 
           <label htmlFor="hub-url-input" className="panel-kicker">
-            Alamat Server Lokal (Khusus mode manual / APK)
+            Alamat Server Lokal (Mode manual / APK)
           </label>
           <input
             id="hub-url-input"
@@ -876,13 +927,13 @@ export function App() {
               Tutup
             </button>
             <button type="submit" className="btn btn-primary">
-              Simpan & Sambungkan
+              Simpan
             </button>
           </div>
         </form>
       </dialog>
 
-      {/* Desktop Save Folder Modal */}
+      {/* Desktop Manual Path Modal */}
       <dialog
         ref={folderDialogRef}
         className="tactile-dialog"
@@ -892,19 +943,15 @@ export function App() {
         }}
       >
         <h2 id="folder-dialog-title" className="dialog-title">
-          Pilih Folder Simpan (HP → Desktop)
+          Folder Simpan (HP → Desktop)
         </h2>
-        <p className="panel-kicker">
-          Semua file yang dikirim dari HP akan langsung tersimpan ke folder pilihan ini.
-        </p>
-
         {(serverInfo?.folderPresets ?? []).length > 0 && (
           <div className="preset-grid">
             {(serverInfo?.folderPresets ?? []).map((preset) => (
               <button
                 key={preset.path}
                 type="button"
-                className="btn btn-subtle"
+                className="btn btn-subtle btn-sm"
                 style={{ justifyContent: 'flex-start', textAlign: 'left' }}
                 onClick={() => handleSaveManualFolder(preset.path)}
               >
@@ -923,7 +970,7 @@ export function App() {
           }}
         >
           <label htmlFor="folder-path-input" className="panel-kicker">
-            Atau ketik path folder langsung
+            Path folder langsung
           </label>
           <input
             id="folder-path-input"
@@ -994,23 +1041,18 @@ export function App() {
           <div className="folder-path mono" style={{ margin: '6px 0' }} title={approvalDir}>
             {approvalDir || serverInfo?.downloadDir}
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
-            <button
-              type="button"
-              className="btn btn-subtle"
-              onClick={handlePickApprovalFolder}
-            >
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+            <button type="button" className="btn btn-subtle btn-sm" onClick={handlePickApprovalFolder}>
               Pilih Folder...
             </button>
             {(serverInfo?.folderPresets ?? []).slice(0, 3).map((preset) => (
               <button
                 key={preset.path}
                 type="button"
-                className="btn"
-                style={{ fontSize: '0.78rem', minBlockSize: '34px', padding: '4px 10px' }}
+                className="btn btn-sm"
                 onClick={() => setApprovalDir(preset.path)}
               >
-                {preset.label.replace(' / TactileDrop', '')}
+                {preset.label.replace(' / HayyanDrop', '')}
               </button>
             ))}
           </div>
@@ -1050,12 +1092,12 @@ export function App() {
         onSelectFolder={async (chosenPath) => {
           if (browserPurpose === 'approval') {
             setApprovalDir(chosenPath);
-            notify(`Folder tujuan disetel ke: ${chosenPath}`);
+            notify(`Folder tujuan: ${chosenPath}`);
           } else {
             const updated = await updateHostSettings(baseUrl, { downloadDir: chosenPath });
             if (updated.downloadDir) {
               setServerInfo((prev) => (prev ? { ...prev, downloadDir: updated.downloadDir } : prev));
-              notify(`Folder simpan diubah ke: ${updated.downloadDir}`);
+              notify(`Folder simpan: ${updated.downloadDir}`);
             }
           }
         }}

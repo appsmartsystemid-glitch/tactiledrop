@@ -32,7 +32,7 @@ export function PairingDock({
     let active = true;
     QRCode.toDataURL(joinUrl, {
       margin: 1,
-      width: 240,
+      width: 220,
       color: { dark: '#191816', light: '#FAF9F6' }
     })
       .then((url) => {
@@ -53,31 +53,29 @@ export function PairingDock({
       onNotify('Link koneksi lokal disalin.');
       setTimeout(() => setCopiedUrl(false), 1800);
     } else {
-      onNotify('Gagal menyalin otomatis. Salin link dari kotak alamat.');
+      onNotify('Gagal menyalin otomatis.');
     }
   }
 
   return (
-    <section className="panel" aria-labelledby="qr-heading">
+    <div aria-labelledby="qr-heading">
       <div className="panel-head">
         <div>
           <h2 id="qr-heading" className="panel-title">
-            <QrCode size={18} aria-hidden="true" />
-            Scan QR dari HP (Tanpa Internet)
+            <QrCode size={16} aria-hidden="true" />
+            Scan QR dari HP
           </h2>
-          <span className="panel-kicker">
-            Pastikan HP & Desktop berada di Wi-Fi atau Hotspot yang sama
-          </span>
+          <span className="panel-kicker">Wi-Fi / Hotspot sama</span>
         </div>
         {isHost && (
           <button
             type="button"
-            className="btn"
+            className="btn btn-sm"
             onClick={onTogglePinLock}
             aria-pressed={requirePin}
           >
-            <ShieldCheck size={16} aria-hidden="true" />
-            {requirePin ? 'PIN Aktif' : 'PIN Mati'}
+            <ShieldCheck size={14} aria-hidden="true" />
+            {requirePin ? 'PIN On' : 'PIN Off'}
           </button>
         )}
       </div>
@@ -91,52 +89,47 @@ export function PairingDock({
           )}
         </div>
 
-        <div style={{ minWidth: 0, width: '100%' }}>
-          {lanAddresses.length > 1 && (
-            <div style={{ marginBottom: '8px' }}>
-              <label
-                htmlFor="lan-interface-select"
-                className="panel-kicker"
-                style={{ display: 'block', marginBottom: '4px' }}
-              >
-                Jalur Jaringan Lokal
-              </label>
-              <select
-                id="lan-interface-select"
-                className="lan-select mono"
-                value={selectedIdx}
-                onChange={(e) => setSelectedIdx(Number(e.target.value))}
-              >
-                {lanAddresses.map((lan, index) => (
-                  <option key={lan.address} value={index}>
-                    {lan.interfaceName} ({lan.address})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
+        <div style={{ minWidth: 0, flex: '1 1 auto' }}>
           {pairingPin && requirePin && (
-            <div>
-              <span className="panel-kicker" style={{ display: 'block' }}>
-                PIN Pairing Otomatis (Sudah tertanam di QR)
-              </span>
-              <div className="pin-box">
-                <span className="pin-digits mono">{pairingPin}</span>
-              </div>
+            <div style={{ marginBottom: '6px' }}>
+              <div className="panel-kicker">PIN Pairing</div>
+              <div className="pin-digits mono">{pairingPin}</div>
             </div>
           )}
 
-          <div className="panel-kicker mono" style={{ wordBreak: 'break-all', marginBottom: '10px' }}>
+          <div
+            className="panel-kicker mono"
+            style={{ wordBreak: 'break-all', marginBottom: '8px', fontSize: '0.73rem' }}
+          >
             {joinUrl}
           </div>
 
-          <button type="button" className="btn btn-subtle" onClick={handleCopyUrl}>
-            {copiedUrl ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-            {copiedUrl ? 'Tersalin' : 'Salin Alamat Lokal'}
+          <button type="button" className="btn btn-subtle btn-sm" onClick={handleCopyUrl}>
+            {copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+            {copiedUrl ? 'Tersalin' : 'Salin Link'}
           </button>
         </div>
       </div>
-    </section>
+
+      {lanAddresses.length > 1 && (
+        <div>
+          <label htmlFor="lan-interface-select" className="visually-hidden">
+            Jalur Jaringan Lokal
+          </label>
+          <select
+            id="lan-interface-select"
+            className="lan-select mono"
+            value={selectedIdx}
+            onChange={(e) => setSelectedIdx(Number(e.target.value))}
+          >
+            {lanAddresses.map((lan, index) => (
+              <option key={lan.address} value={index}>
+                {lan.interfaceName} ({lan.address})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+    </div>
   );
 }

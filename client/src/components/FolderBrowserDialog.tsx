@@ -116,7 +116,7 @@ export function FolderBrowserDialog({
               className="btn btn-chip"
               onClick={() => navigate(preset.path)}
             >
-              {preset.label.replace(' / TactileDrop', '')}
+              {preset.label.replace(' / HayyanDrop', '')}
             </button>
           ))}
         </div>

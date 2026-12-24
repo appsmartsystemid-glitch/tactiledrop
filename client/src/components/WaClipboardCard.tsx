@@ -4,7 +4,6 @@ import {
   ClipboardPaste,
   Copy,
   ExternalLink,
-  MessageSquareText,
   Send,
   Trash2
 } from 'lucide-react';
@@ -38,7 +37,7 @@ export function WaClipboardCard({
         const clipboardValue = await navigator.clipboard.readText();
         if (clipboardValue.trim()) {
           setDraft(clipboardValue);
-          onNotify('Teks dari clipboard berhasil ditempel.');
+          onNotify('Teks dari clipboard ditempel.');
           return;
         }
       }
@@ -46,7 +45,7 @@ export function WaClipboardCard({
       // Browser on HTTP LAN may require manual paste into focused textarea
     }
     textareaRef.current?.focus();
-    onNotify('Tekan Tempel / Ctrl+V di kotak teks untuk menempel copy-an dari WA.');
+    onNotify('Tekan Tempel / Ctrl+V pada kotak teks untuk menempel copy-an WA.');
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -61,30 +60,18 @@ export function WaClipboardCard({
     const ok = await copyTextSafely(clip.text);
     if (ok) {
       setCopiedId(clip.id);
-      onNotify('Teks WA disalin ke clipboard.');
+      onNotify('Teks disalin.');
       setTimeout(() => setCopiedId((prev) => (prev === clip.id ? null : prev)), 1800);
     } else {
-      onNotify('Gagal menyalin otomatis. Tahan teks untuk menyalin manual.');
+      onNotify('Gagal menyalin otomatis.');
     }
   }
 
   return (
-    <section id="wa-clipboard-section" className="panel" aria-labelledby="wa-heading">
-      <div className="panel-head">
-        <div>
-          <h2 id="wa-heading" className="panel-title">
-            <MessageSquareText size={18} aria-hidden="true" />
-            Teks & Copy-Paste WA Cepat
-          </h2>
-          <span className="panel-kicker">
-            Tempel chat, kode OTP, catatan, atau link dari WhatsApp ke {targetName}
-          </span>
-        </div>
-      </div>
-
+    <div>
       <form onSubmit={handleSubmit}>
-        <label htmlFor="wa-text-input" className="visually-hidden">
-          Teks atau link dari WhatsApp untuk dikirim
+        <label htmlFor="wa-text-input" className="panel-kicker" style={{ display: 'block', marginBottom: '6px' }}>
+          Kirim teks, link, atau catatan dari WA ke {targetName}
         </label>
         <textarea
           ref={textareaRef}
@@ -97,8 +84,8 @@ export function WaClipboardCard({
         />
 
         <div className="wa-actions">
-          <button type="button" className="btn btn-subtle" onClick={handlePasteFromWa}>
-            <ClipboardPaste size={16} aria-hidden="true" />
+          <button type="button" className="btn btn-subtle btn-sm" onClick={handlePasteFromWa}>
+            <ClipboardPaste size={15} aria-hidden="true" />
             Tempel Clipboard
           </button>
 
@@ -107,25 +94,24 @@ export function WaClipboardCard({
             className="btn btn-primary"
             disabled={sending || !draft.trim()}
           >
-            <Send size={16} aria-hidden="true" />
+            <Send size={15} aria-hidden="true" />
             {sending ? 'Mengirim...' : 'Kirim Teks'}
           </button>
         </div>
       </form>
 
-      {clips.length > 0 && (
+      {clips.length > 0 ? (
         <ul className="clip-list" aria-label="Riwayat teks copy-paste">
           {clips.map((clip) => (
             <li key={clip.id} className="clip-card">
               <div className="clip-header">
                 <span className="file-meta">
-                  Dari <strong>{clip.senderName}</strong> • {formatTime(clip.createdAt)}
+                  <strong>{clip.senderName}</strong> • {formatTime(clip.createdAt)}
                 </span>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <button
                     type="button"
-                    className="btn btn-subtle"
-                    style={{ minBlockSize: '32px', padding: '4px 10px', fontSize: '0.78rem' }}
+                    className="btn btn-subtle btn-sm"
                     onClick={() => handleCopyClip(clip)}
                     aria-label={`Salin teks dari ${clip.senderName}`}
                   >
@@ -139,7 +125,6 @@ export function WaClipboardCard({
                   <button
                     type="button"
                     className="btn btn-icon"
-                    style={{ minBlockSize: '32px', minInlineSize: '32px' }}
                     onClick={() => onDeleteClip(clip.id)}
                     aria-label="Hapus teks ini"
                   >
@@ -169,7 +154,11 @@ export function WaClipboardCard({
             </li>
           ))}
         </ul>
+      ) : (
+        <p className="panel-kicker" style={{ margin: '14px 0 0' }}>
+          Belum ada teks yang dibagikan di sesi ini.
+        </p>
       )}
-    </section>
+    </div>
   );
 }

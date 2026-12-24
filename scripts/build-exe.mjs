@@ -103,7 +103,7 @@ function stripWindowsAuthenticodeSignature(exePath) {
 }
 
 // 4. Copy Node runtime, strip upstream signature on Windows, and inject SEA blob via postject
-const exeName = process.platform === 'win32' ? 'TactileDrop.exe' : 'TactileDrop';
+const exeName = process.platform === 'win32' ? 'HayyanDrop.exe' : 'HayyanDrop';
 const targetExe = path.join(releaseDir, exeName);
 fs.copyFileSync(process.execPath, targetExe);
 
@@ -119,4 +119,4 @@ await inject(targetExe, 'NODE_SEA_BLOB', blobBuffer, {
 });
 
 const stats = fs.statSync(targetExe);
-console.log(`\n[TactileDrop] Single executable siap: ${targetExe} (${(stats.size / (1024 * 1024)).toFixed(1)} MB)`);
+console.log(`\n[HayyanDrop] Single executable siap: ${targetExe} (${(stats.size / (1024 * 1024)).toFixed(1)} MB)`);

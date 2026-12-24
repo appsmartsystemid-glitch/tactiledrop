@@ -20,7 +20,7 @@ async function main() {
   const desktopUrl = `http://localhost:${config.port}`;
   const lanAddresses = getLanAddresses(config.port);
   console.log('\n==================================================');
-  console.log(`  TactileDrop Hub aktif — ${config.deviceName}`);
+  console.log(`  HayyanDrop Hub aktif — ${config.deviceName}`);
   console.log('==================================================');
   console.log(`  Desktop UI : ${desktopUrl}`);
   if (lanAddresses.length > 0) {
@@ -44,6 +44,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('Gagal menjalankan server TactileDrop:', err);
+  console.error('Gagal menjalankan server HayyanDrop:', err);
   process.exit(1);
 });

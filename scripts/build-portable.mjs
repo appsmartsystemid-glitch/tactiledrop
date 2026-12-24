@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const clientDistDir = path.join(rootDir, 'client', 'dist');
-const portableDir = path.join(rootDir, 'release', 'TactileDrop-Portable');
+const portableDir = path.join(rootDir, 'release', 'HayyanDrop-Portable');
 
 if (!fs.existsSync(path.join(clientDistDir, 'index.html'))) {
   throw new Error('client/dist belum ditemukan. Jalankan "npm run build --workspace=client" terlebih dahulu.');
@@ -33,14 +33,13 @@ fs.mkdirSync(workDir, { recursive: true });
 const assetsEntryPath = path.join(workDir, 'portable-entry.ts');
 fs.writeFileSync(
   assetsEntryPath,
-  `import { createRequire } from 'node:module';\n` +
-    `(globalThis as any).__TACTILEDROP_ASSETS__ = ${JSON.stringify(assets)};\n` +
+  `(globalThis as any).__TACTILEDROP_ASSETS__ = ${JSON.stringify(assets)};\n` +
     `import '../server/src/index.ts';\n`,
   'utf8'
 );
 
 const esbuildPkg = await import('esbuild');
-const outBundlePath = path.join(portableDir, 'tactiledrop.cjs');
+const outBundlePath = path.join(portableDir, 'hayyandrop.cjs');
 await esbuildPkg.build({
   entryPoints: [assetsEntryPath],
   bundle: true,
@@ -66,17 +65,17 @@ if (process.platform === 'win32') {
     }
   }
   fs.writeFileSync(
-    path.join(portableDir, 'TactileDrop.bat'),
-    `@echo off\r\ntitle TactileDrop — Local Offline Transfer Hub\r\ncd /d "%~dp0"\r\nset TACTILEDROP_PORTABLE=1\r\n"%~dp0node.exe" "%~dp0tactiledrop.cjs"\r\npause\r\n`,
+    path.join(portableDir, 'HayyanDrop.bat'),
+    `@echo off\r\ntitle HayyanDrop — Local Offline Transfer Hub\r\ncd /d "%~dp0"\r\nset TACTILEDROP_PORTABLE=1\r\n"%~dp0node.exe" "%~dp0hayyandrop.cjs"\r\npause\r\n`,
     'utf8'
   );
 } else {
   fs.copyFileSync(process.execPath, path.join(portableDir, 'node'));
   fs.writeFileSync(
-    path.join(portableDir, 'TactileDrop.sh'),
-    `#!/usr/bin/env bash\ncd "$(dirname "$0")"\nTACTILEDROP_PORTABLE=1 ./node ./tactiledrop.cjs\n`,
+    path.join(portableDir, 'HayyanDrop.sh'),
+    `#!/usr/bin/env bash\ncd "$(dirname "$0")"\nTACTILEDROP_PORTABLE=1 ./node ./hayyandrop.cjs\n`,
     { mode: 0o755 }
   );
 }
 
-console.log(`\n[TactileDrop] Portable bundle (Smart App Control friendly) siap di: ${portableDir}`);
+console.log(`\n[HayyanDrop] Portable bundle (Smart App Control friendly) siap di: ${portableDir}`);

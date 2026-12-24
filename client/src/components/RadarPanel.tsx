@@ -9,7 +9,6 @@ export interface SelectedTarget {
 }
 
 interface RadarPanelProps {
-  myDeviceName: string;
   hostName: string;
   isHost: boolean;
   isNativeApp: boolean;
@@ -25,13 +24,12 @@ interface RadarPanelProps {
 
 function PlatformIcon({ platform }: { platform: string }) {
   if (platform === 'android' || platform === 'ios') {
-    return <Smartphone size={17} aria-hidden="true" />;
+    return <Smartphone size={16} aria-hidden="true" />;
   }
-  return <Laptop size={17} aria-hidden="true" />;
+  return <Laptop size={16} aria-hidden="true" />;
 }
 
 export function RadarPanel({
-  myDeviceName,
   hostName,
   isHost,
   isNativeApp,
@@ -47,59 +45,37 @@ export function RadarPanel({
   const totalNearby = radarPeers.length + webPeers.length;
 
   return (
-    <section className="panel" aria-labelledby="radar-heading">
+    <div aria-labelledby="radar-heading">
       <div className="panel-head">
         <div>
           <h2 id="radar-heading" className="panel-title">
-            <Radio size={18} aria-hidden="true" />
-            Radar Perangkat Sekitar
+            <Radio size={16} aria-hidden="true" />
+            Tujuan Kirim
           </h2>
           <span className="panel-kicker">
             {totalNearby > 0
-              ? `${totalNearby} perangkat aktif di Wi-Fi / Hotspot`
-              : 'Menunggu perangkat di jaringan lokal yang sama'}
+              ? `${totalNearby} perangkat lain di jaringan`
+              : 'Siap di Wi-Fi / Hotspot lokal'}
           </span>
         </div>
         <button
           type="button"
           className="btn btn-icon"
           onClick={onRefresh}
-          aria-label="Segarkan radar perangkat"
+          aria-label="Segarkan daftar perangkat"
         >
-          <RefreshCw size={16} aria-hidden="true" />
+          <RefreshCw size={15} aria-hidden="true" />
         </button>
       </div>
 
-      <div className="radar-stage">
-        <div className="radar-rings" aria-hidden="true">
-          <div className="radar-ring r1" />
-          <div className="radar-ring r2" />
-          <div className="radar-ring r3" />
-          <div className="radar-pulse" />
-          <div className="radar-core">
-            <span className="radar-core-name">{myDeviceName}</span>
-            <span className="radar-core-sub mono">
-              {isHost ? 'HOST AKTIF' : 'TERHUBUNG KE HUB'}
-            </span>
-          </div>
-        </div>
-      </div>
-
       {isNativeApp && (
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '8px',
-            marginBottom: '12px'
-          }}
-        >
-          <button type="button" className="btn btn-primary" onClick={onToggleNativeHost}>
-            <Wifi size={16} aria-hidden="true" />
-            {nativeRunning ? 'Matikan Receiver HP' : 'Aktifkan Receiver HP (Offline)'}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onToggleNativeHost}>
+            <Wifi size={15} aria-hidden="true" />
+            {nativeRunning ? 'Matikan Receiver HP' : 'Aktifkan Receiver HP'}
           </button>
-          <button type="button" className="btn" onClick={onOpenConnectDialog}>
-            Hubungkan ke IP Lain
+          <button type="button" className="btn btn-sm" onClick={onOpenConnectDialog}>
+            Hubungkan IP
           </button>
         </div>
       )}
@@ -114,26 +90,24 @@ export function RadarPanel({
               onSelectTarget({
                 kind: 'hub',
                 id: 'hub',
-                name: isHost ? 'Semua Perangkat (Hub Bersama)' : hostName
+                name: isHost ? 'Semua Perangkat' : hostName
               })
             }
           >
             <div className="peer-meta">
               <div className="peer-avatar">
-                <Laptop size={17} aria-hidden="true" />
+                <Laptop size={16} aria-hidden="true" />
               </div>
               <div style={{ minWidth: 0 }}>
                 <div className="peer-name">
-                  {isHost ? 'Semua Perangkat & Desktop Ini' : `${hostName} (Desktop Hub)`}
+                  {isHost ? 'Semua Perangkat (Hub)' : hostName}
                 </div>
                 <div className="peer-sub">
-                  {isHost
-                    ? 'File tampil untuk semua HP yang tersambung'
-                    : 'Kirim langsung ke folder Desktop'}
+                  {isHost ? 'Dibagikan ke semua yang tersambung' : 'Kirim ke Desktop ini'}
                 </div>
               </div>
             </div>
-            <span className="pill-badge live">
+            <span className="status-pill live">
               <span className="status-dot" aria-hidden="true" />
               Utama
             </span>
@@ -160,10 +134,10 @@ export function RadarPanel({
                 </div>
                 <div style={{ minWidth: 0 }}>
                   <div className="peer-name">{peer.name}</div>
-                  <div className="peer-sub mono">Web Peer • {peer.ip.replace('::ffff:', '')}</div>
+                  <div className="peer-sub mono">{peer.ip.replace('::ffff:', '')}</div>
                 </div>
               </div>
-              <span className="pill-badge">HP/Browser</span>
+              <span className="status-pill">HP</span>
             </button>
           </li>
         ))}
@@ -192,15 +166,15 @@ export function RadarPanel({
                 <div style={{ minWidth: 0 }}>
                   <div className="peer-name">{peer.name}</div>
                   <div className="peer-sub mono">
-                    UDP Radar • {peer.address}:{peer.port}
+                    {peer.address}:{peer.port}
                   </div>
                 </div>
               </div>
-              <span className="pill-badge live">Direct</span>
+              <span className="status-pill live">Direct</span>
             </button>
           </li>
         ))}
       </ul>
-    </section>
+    </div>
   );
 }
