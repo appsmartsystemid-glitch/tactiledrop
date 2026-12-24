@@ -90,16 +90,10 @@ function lerpColor(a, b, t) {
 }
 
 /**
- * Evaluates exact Concept B pixel color at normalized 512x512 coordinates.
+ * Evaluates only the Concept B Dual-Flow "H" mark on transparent background (512x512 space).
  */
-function sampleConceptB(x, y) {
-  const outerDist = roundedRectSdf(x, y, 256, 256, 232, 232, 108);
-  if (outerDist > 0) {
-    return [0, 0, 0, 0];
-  }
-
-  // Subtle warm rim border inside the squircle edge
-  let color = outerDist > -8 ? COLORS.rim : COLORS.bg;
+function sampleConceptBMark(x, y) {
+  let color = null;
 
   // Crossbar (behind the vertical arrow pillars)
   if (insideRoundedBox(x, y, 166, 226, 346, 286, 12)) {
@@ -128,7 +122,41 @@ function sampleConceptB(x, y) {
   return color;
 }
 
-function renderRgbaPng(size) {
+/**
+ * Evaluates exact Concept B pixel color (squircle container) at normalized 512x512 coordinates.
+ */
+function sampleConceptB(x, y) {
+  const outerDist = roundedRectSdf(x, y, 256, 256, 232, 232, 108);
+  if (outerDist > 0) {
+    return [0, 0, 0, 0];
+  }
+  const base = outerDist > -8 ? COLORS.rim : COLORS.bg;
+  return sampleConceptBMark(x, y) ?? base;
+}
+
+/**
+ * Evaluates Concept B inside a circular container (for Android ic_launcher_round.png).
+ */
+function sampleConceptBCircle(x, y) {
+  const dist = Math.hypot(x - 256, y - 256) - 236;
+  if (dist > 0) {
+    return [0, 0, 0, 0];
+  }
+  const base = dist > -8 ? COLORS.rim : COLORS.bg;
+  return sampleConceptBMark(x, y) ?? base;
+}
+
+/**
+ * Evaluates Concept B foreground mark scaled into Android's 66/108 adaptive safe zone.
+ */
+function sampleConceptBAdaptiveForeground(x, y) {
+  const scale = 0.72;
+  const mx = 256 + (x - 256) / scale;
+  const my = 256 + (y - 256) / scale;
+  return sampleConceptBMark(mx, my) ?? [0, 0, 0, 0];
+}
+
+function renderRgbaPng(size, sampler = sampleConceptB) {
   const ss = size <= 32 ? 8 : 4; // 8x supersampling for crisp small taskbar icons
   const raw = Buffer.alloc(size * (1 + size * 4));
 
@@ -146,7 +174,7 @@ function renderRgbaPng(size) {
         for (let sx = 0; sx < ss; sx += 1) {
           const nx = ((px + (sx + 0.5) / ss) / size) * 512;
           const ny = ((py + (sy + 0.5) / ss) / size) * 512;
-          const [r, g, b, a] = sampleConceptB(nx, ny);
+          const [r, g, b, a] = sampler(nx, ny);
           const af = a / 255;
           rSum += r * af;
           gSum += g * af;
@@ -282,10 +310,49 @@ export function generateAllIcons(targetDir = publicDir) {
   };
 }
 
+export function generateAndroidIcons(
+  resDir = path.join(rootDir, 'android', 'app', 'src', 'main', 'res')
+) {
+  if (!fs.existsSync(resDir)) return null;
+
+  const densities = [
+    { folder: 'mipmap-mdpi', launcher: 48, foreground: 108 },
+    { folder: 'mipmap-hdpi', launcher: 72, foreground: 162 },
+    { folder: 'mipmap-xhdpi', launcher: 96, foreground: 216 },
+    { folder: 'mipmap-xxhdpi', launcher: 144, foreground: 324 },
+    { folder: 'mipmap-xxxhdpi', launcher: 192, foreground: 432 }
+  ];
+
+  for (const { folder, launcher, foreground } of densities) {
+    const dir = path.join(resDir, folder);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ic_launcher.png'), renderRgbaPng(launcher, sampleConceptB));
+    fs.writeFileSync(
+      path.join(dir, 'ic_launcher_round.png'),
+      renderRgbaPng(launcher, sampleConceptBCircle)
+    );
+    fs.writeFileSync(
+      path.join(dir, 'ic_launcher_foreground.png'),
+      renderRgbaPng(foreground, sampleConceptBAdaptiveForeground)
+    );
+  }
+
+  const bgPath = path.join(resDir, 'values', 'ic_launcher_background.xml');
+  fs.mkdirSync(path.dirname(bgPath), { recursive: true });
+  fs.writeFileSync(
+    bgPath,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#191816</color>\n</resources>\n`,
+    'utf8'
+  );
+
+  return resDir;
+}
+
 const isDirectRun =
   process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectRun) {
   const result = generateAllIcons();
-  console.log('[HayyanDrop] Ikon Konsep B berhasil dibuat:', result);
+  const androidDir = generateAndroidIcons();
+  console.log('[HayyanDrop] Ikon Konsep B berhasil dibuat:', { ...result, androidDir });
 }
