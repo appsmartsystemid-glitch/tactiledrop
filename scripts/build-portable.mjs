@@ -94,11 +94,14 @@ if (process.platform === 'win32') {
     'utf8'
   );
 
-  // 1-click installer: copies runtime to %LocalAppData%\Programs\HayyanDrop & creates Desktop + Start Menu shortcuts
+  // 1-click installer: stops any old installed HayyanDrop runtime, copies files to %LocalAppData%\Programs\HayyanDrop & creates Desktop + Start Menu shortcuts
   const installPs = [
     "$ErrorActionPreference = 'Stop'",
     "$src = (Get-Location).Path",
     "$dst = Join-Path $env:LOCALAPPDATA 'Programs\\HayyanDrop'",
+    "$targetNode = Join-Path $dst 'node.exe'",
+    "$running = Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $targetNode }",
+    "if ($running) { Write-Host '[Info] Menghentikan HayyanDrop yang sedang berjalan...' -ForegroundColor Yellow; $running | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }",
     "if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }",
     "if ($src.TrimEnd('\\') -ne $dst.TrimEnd('\\')) { $files = @('node.exe','hayyandrop.cjs','hayyandrop.ico','HayyanDrop.bat','Pasang di Desktop.bat','Copot Shortcut.bat','CARA-PAKAI.txt'); foreach ($f in $files) { $p = Join-Path $src $f; if (Test-Path $p) { Copy-Item $p (Join-Path $dst $f) -Force } } }",
     "$build = [System.Environment]::OSVersion.Version.Build",
@@ -143,10 +146,13 @@ if (process.platform === 'win32') {
 
   // Clean uninstaller for Desktop & Start Menu shortcuts + installed runtime
   const uninstallPs = [
+    "$appDir = Join-Path $env:LOCALAPPDATA 'Programs\\HayyanDrop'",
+    "$targetNode = Join-Path $appDir 'node.exe'",
+    "Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $targetNode } | Stop-Process -Force -ErrorAction SilentlyContinue",
+    "Start-Sleep -Milliseconds 300",
     "$desktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'HayyanDrop.lnk'",
     "$startLnk = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\HayyanDrop.lnk'",
     "foreach ($p in @($desktopLnk, $startLnk)) { if (Test-Path $p) { Remove-Item $p -Force } }",
-    "$appDir = Join-Path $env:LOCALAPPDATA 'Programs\\HayyanDrop'",
     "if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force -ErrorAction SilentlyContinue }",
     "$profDir = Join-Path $env:LOCALAPPDATA 'HayyanDrop\\app-profile'",
     "if (Test-Path $profDir) { Remove-Item $profDir -Recurse -Force -ErrorAction SilentlyContinue }",

@@ -438,3 +438,60 @@ test('Host shutdown endpoint requires loopback IP and valid host-local HMAC toke
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('App-mode server triggers shutdown after loopback WebSocket disconnects past grace period', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-ws-close-'));
+  let shutdownCalled = false;
+  const config: ServerConfig = {
+    port: 0,
+    host: '127.0.0.1',
+    discoveryPort: 0,
+    discoveryMulticastGroup: '239.255.47.47',
+    deviceId: 'test-device-ws-close',
+    deviceName: 'Test WS Close Host',
+    sessionSecret: 'test-secret-0123456789abcdef0123456789',
+    downloadDir: tempDir,
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    allowedOrigins: []
+  };
+
+  const ctx = await createServer(config, {
+    enableDiscovery: false,
+    persistSettings: false,
+    desktopDisconnectGraceMs: 120,
+    onShutdownRequested: () => {
+      shutdownCalled = true;
+    }
+  });
+
+  try {
+    await ctx.app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = ctx.app.server.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    const ws1 = new WebSocket(`ws://127.0.0.1:${addr.port}/ws?name=Desktop&platform=desktop`);
+    await new Promise<void>((resolve, reject) => {
+      ws1.addEventListener('open', () => resolve(), { once: true });
+      ws1.addEventListener('error', () => reject(new Error('WS failed')), { once: true });
+    });
+
+    // Simulate page refresh: close ws1 then reconnect ws2 within grace period -> must NOT shutdown
+    ws1.close();
+    await new Promise((r) => setTimeout(r, 30));
+    const ws2 = new WebSocket(`ws://127.0.0.1:${addr.port}/ws?name=Desktop&platform=desktop`);
+    await new Promise<void>((resolve, reject) => {
+      ws2.addEventListener('open', () => resolve(), { once: true });
+      ws2.addEventListener('error', () => reject(new Error('WS2 failed')), { once: true });
+    });
+    await new Promise((r) => setTimeout(r, 180));
+    assert.equal(shutdownCalled, false);
+
+    // Close last desktop WebSocket -> triggers shutdown after grace period
+    ws2.close();
+    await new Promise((r) => setTimeout(r, 220));
+    assert.equal(shutdownCalled, true);
+  } finally {
+    await ctx.app.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});

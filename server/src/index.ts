@@ -48,6 +48,7 @@ async function main() {
 
   ctx = await createServer(config, {
     enableDiscovery: true,
+    desktopDisconnectGraceMs: shouldOpenUi ? 4000 : undefined,
     onShutdownRequested: () => void shutdown()
   });
 

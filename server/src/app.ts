@@ -235,6 +235,7 @@ export async function createServer(
     persistSettings?: boolean;
     settingsPath?: string;
     askBeforeReceive?: boolean;
+    desktopDisconnectGraceMs?: number;
     onShutdownRequested?: () => void;
   }
 ): Promise<TactileServerContext> {
@@ -267,6 +268,23 @@ export async function createServer(
   const pairLimiter = new SlidingWindowLimiter(60_000, 20);
   const writeLimiter = new SlidingWindowLimiter(10_000, 60);
   const wsClients = new Map<string, WsClientMeta>();
+  let hasSeenLoopbackWs = false;
+  let desktopCloseTimer: NodeJS.Timeout | null = null;
+
+  function clearDesktopCloseTimer(): void {
+    if (desktopCloseTimer) {
+      clearTimeout(desktopCloseTimer);
+      desktopCloseTimer = null;
+    }
+  }
+
+  function countLoopbackWsClients(): number {
+    let count = 0;
+    for (const client of wsClients.values()) {
+      if (isLoopbackIp(client.ip)) count += 1;
+    }
+    return count;
+  }
 
   function broadcast(event: string, payload: unknown, targetPeerId?: string): void {
     const message = JSON.stringify({ event, payload, ts: Date.now() });
@@ -950,7 +968,10 @@ export async function createServer(
       ip: request.ip
     });
 
-    if (!isLoopbackIp(request.ip)) {
+    if (isLoopbackIp(request.ip)) {
+      hasSeenLoopbackWs = true;
+      clearDesktopCloseTimer();
+    } else {
       store.upsertWebPeer({
         id: clientId,
         name: clientName,
@@ -990,6 +1011,17 @@ export async function createServer(
       wsClients.delete(clientId);
       store.removeWebPeer(clientId);
       broadcastSnapshot();
+
+      const graceMs = options?.desktopDisconnectGraceMs;
+      if (graceMs && hasSeenLoopbackWs && countLoopbackWsClients() === 0) {
+        clearDesktopCloseTimer();
+        desktopCloseTimer = setTimeout(() => {
+          if (countLoopbackWsClients() === 0) {
+            options?.onShutdownRequested?.();
+          }
+        }, graceMs);
+        desktopCloseTimer.unref();
+      }
     });
   });
 
@@ -1005,6 +1037,7 @@ export async function createServer(
       '.woff2': 'font/woff2',
       '.woff': 'font/woff',
       '.svg': 'image/svg+xml',
+      '.ico': 'image/x-icon',
       '.png': 'image/png',
       '.json': 'application/json; charset=utf-8',
       '.webmanifest': 'application/manifest+json; charset=utf-8'
