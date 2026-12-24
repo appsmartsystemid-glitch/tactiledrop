@@ -328,6 +328,30 @@ test('Bluetooth-style approval requires Desktop accept and saves to chosen folde
     assert.equal(approvedUpload.statusCode, 200);
     assert.equal(fs.existsSync(path.join(dirChosen, 'surat.pdf')), true);
     assert.equal(fs.existsSync(path.join(dirDefault, 'surat.pdf')), false);
+
+    // Host can browse & create subfolders quickly, while remote LAN IP is blocked (403)
+    const remoteBrowse = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/host/browse-dirs',
+      remoteAddress: '192.168.1.99',
+      headers: { authorization: `Bearer ${token}` }
+    });
+    assert.equal(remoteBrowse.statusCode, 403);
+
+    const hostCreate = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/create-folder',
+      payload: { parentDir: dirChosen, folderName: '../SubBaru' }
+    });
+    assert.equal(hostCreate.statusCode, 200);
+    assert.equal(hostCreate.json().createdPath, path.join(path.resolve(dirChosen), 'SubBaru'));
+
+    const hostBrowse = await ctx.app.inject({
+      method: 'GET',
+      url: `/api/host/browse-dirs?path=${encodeURIComponent(dirChosen)}`
+    });
+    assert.equal(hostBrowse.statusCode, 200);
+    assert.ok(hostBrowse.json().folders.some((f: { name: string }) => f.name === 'SubBaru'));
   } finally {
     await ctx.app.close();
     fs.rmSync(dirDefault, { recursive: true, force: true });

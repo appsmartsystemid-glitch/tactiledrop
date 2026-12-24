@@ -29,7 +29,7 @@ interface TransferStageProps {
   waitingApproval?: boolean;
   pickingFolder?: boolean;
   onToggleAskBeforeReceive: () => Promise<void>;
-  onPickFolder: () => Promise<void>;
+  onPickFolder: () => Promise<void> | void;
   onOpenFolderModal: () => void;
   onOpenFolderExplorer: () => Promise<void>;
   onUploadFiles: (files: File[]) => Promise<void>;

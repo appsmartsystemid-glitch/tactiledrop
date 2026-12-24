@@ -10,7 +10,6 @@ if (!fs.existsSync(path.join(clientDistDir, 'index.html'))) {
   throw new Error('client/dist belum ditemukan. Jalankan "npm run build --workspace=client" terlebih dahulu.');
 }
 
-fs.rmSync(portableDir, { recursive: true, force: true });
 fs.mkdirSync(portableDir, { recursive: true });
 
 // 1. Collect built client files as base64 map
@@ -58,7 +57,14 @@ await esbuildPkg.build({
 
 // 3. Copy official signed node.exe (passes Windows Smart App Control) + launcher .bat
 if (process.platform === 'win32') {
-  fs.copyFileSync(process.execPath, path.join(portableDir, 'node.exe'));
+  const targetNode = path.join(portableDir, 'node.exe');
+  try {
+    fs.copyFileSync(process.execPath, targetNode);
+  } catch (err) {
+    if (!fs.existsSync(targetNode) || (err?.code !== 'EBUSY' && err?.code !== 'EPERM')) {
+      throw err;
+    }
+  }
   fs.writeFileSync(
     path.join(portableDir, 'TactileDrop.bat'),
     `@echo off\r\ntitle TactileDrop — Local Offline Transfer Hub\r\ncd /d "%~dp0"\r\nset TACTILEDROP_PORTABLE=1\r\n"%~dp0node.exe" "%~dp0tactiledrop.cjs"\r\npause\r\n`,

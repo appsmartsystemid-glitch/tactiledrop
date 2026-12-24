@@ -78,6 +78,71 @@ const ApprovalAcceptSchema = z
   })
   .optional();
 
+const CreateFolderSchema = z.object({
+  parentDir: z.string().trim().min(1).max(512),
+  folderName: z.string().trim().min(1).max(120)
+});
+
+function listHostDrives(): string[] {
+  if (process.platform !== 'win32') return ['/'];
+  const drives: string[] = [];
+  for (let code = 67; code <= 90; code += 1) {
+    const drive = `${String.fromCharCode(code)}:\\`;
+    try {
+      if (fs.existsSync(drive)) drives.push(drive);
+    } catch {
+      // Skip inaccessible drive letters
+    }
+  }
+  return drives;
+}
+
+function listDirectoryChildren(rawDir: string): {
+  currentPath: string;
+  parentPath: string | null;
+  drives: string[];
+  folders: Array<{ name: string; path: string }>;
+} {
+  let currentPath = path.resolve(rawDir);
+  while (!fs.existsSync(currentPath)) {
+    const parent = path.dirname(currentPath);
+    if (parent === currentPath) break;
+    currentPath = parent;
+  }
+
+  const parentCandidate = path.dirname(currentPath);
+  const parentPath = parentCandidate !== currentPath ? parentCandidate : null;
+  const folders: Array<{ name: string; path: string }> = [];
+
+  try {
+    const entries = fs.readdirSync(currentPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (
+        entry.name.startsWith('.') ||
+        entry.name.startsWith('$') ||
+        /^(System Volume Information|Recovery|PerfLogs)$/i.test(entry.name)
+      ) {
+        continue;
+      }
+      folders.push({
+        name: entry.name,
+        path: path.join(currentPath, entry.name)
+      });
+    }
+    folders.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  } catch {
+    // Return empty list if directory lacks read permissions
+  }
+
+  return {
+    currentPath,
+    parentPath,
+    drives: listHostDrives(),
+    folders
+  };
+}
+
 async function pickNativeWindowsFolder(initialDir: string): Promise<string | null> {
   if (process.platform !== 'win32') {
     throw new Error('Dialog pemilih folder bawaan hanya tersedia di Windows Desktop.');
@@ -87,19 +152,25 @@ async function pickNativeWindowsFolder(initialDir: string): Promise<string | nul
     'Add-Type -AssemblyName System.Windows.Forms',
     '$owner = New-Object System.Windows.Forms.Form',
     '$owner.TopMost = $true',
-    '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
-    "$dialog.Description = 'Pilih folder tujuan penyimpanan file dari HP'",
-    '$dialog.UseDescriptionForTitle = $true',
-    '$dialog.ShowNewFolderButton = $true',
-    `if (Test-Path '${escapedInitial}') { $dialog.SelectedPath = '${escapedInitial}' }`,
+    '$owner.StartPosition = "Manual"',
+    '$owner.Location = New-Object System.Drawing.Point(-32000, -32000)',
+    '$owner.Show()',
+    '$owner.Activate()',
+    '$dialog = New-Object System.Windows.Forms.OpenFileDialog',
+    '$dialog.Title = "Pilih folder tujuan penyimpanan"',
+    '$dialog.ValidateNames = $false',
+    '$dialog.CheckFileExists = $false',
+    '$dialog.CheckPathExists = $true',
+    '$dialog.FileName = "Pilih Folder Ini"',
+    `if (Test-Path '${escapedInitial}') { $dialog.InitialDirectory = '${escapedInitial}' }`,
     '$result = $dialog.ShowDialog($owner)',
     '$owner.Dispose()',
-    'if ($result -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }'
+    'if ($result -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output (Split-Path $dialog.FileName -Parent) }'
   ].join('; ');
 
   const { stdout } = await execFileAsync(
     'powershell.exe',
-    ['-NoProfile', '-STA', '-Command', psScript],
+    ['-NoProfile', '-WindowStyle', 'Hidden', '-STA', '-Command', psScript],
     { timeout: 120_000 }
   );
   const chosen = stdout.trim();
@@ -409,6 +480,38 @@ export async function createServer(
       deviceName: currentDeviceName,
       downloadDir: config.downloadDir
     };
+  });
+
+  // Instant in-app directory browser (host localhost only)
+  app.get('/api/host/browse-dirs', async (request, reply) => {
+    if (!isLoopbackIp(request.ip)) {
+      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa menjelajah folder.' });
+    }
+    const query = request.query as { path?: string };
+    const target = query.path?.trim() || config.downloadDir;
+    return listDirectoryChildren(target);
+  });
+
+  // Create subfolder safely inside chosen parent (host localhost only)
+  app.post('/api/host/create-folder', async (request, reply) => {
+    if (!isLoopbackIp(request.ip)) {
+      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa membuat folder.' });
+    }
+    const parsed = CreateFolderSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Nama folder tidak valid.' });
+    }
+    const cleanFolderName = sanitizeFilename(parsed.data.folderName);
+    try {
+      const parentResolved = validateDownloadDir(parsed.data.parentDir);
+      const targetPath = path.join(parentResolved, cleanFolderName);
+      const validated = validateDownloadDir(targetPath);
+      return { createdPath: validated };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Gagal membuat folder baru.'
+      });
+    }
   });
 
   // Native Windows folder picker (host localhost only)

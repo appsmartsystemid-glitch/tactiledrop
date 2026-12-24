@@ -226,6 +226,43 @@ export async function declineTransferApproval(
   }
 }
 
+export interface BrowseDirsResponse {
+  currentPath: string;
+  parentPath: string | null;
+  drives: string[];
+  folders: Array<{ name: string; path: string }>;
+}
+
+export async function browseHostDirs(
+  baseUrl: string,
+  dirPath?: string
+): Promise<BrowseDirsResponse> {
+  const qs = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
+  const res = await fetch(`${baseUrl}/api/host/browse-dirs${qs}`);
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal membaca daftar folder.');
+  }
+  return data;
+}
+
+export async function createHostFolder(
+  baseUrl: string,
+  parentDir: string,
+  folderName: string
+): Promise<{ createdPath: string }> {
+  const res = await fetch(`${baseUrl}/api/host/create-folder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ parentDir, folderName })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal membuat folder baru.');
+  }
+  return data;
+}
+
 export async function pickHostFolder(
   baseUrl: string
 ): Promise<{ cancelled: boolean; downloadDir: string }> {

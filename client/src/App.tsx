@@ -41,6 +41,7 @@ import {
   startNativeHost,
   stopNativeHost
 } from './lib/nativeBridge';
+import { FolderBrowserDialog } from './components/FolderBrowserDialog';
 import { PairingDock } from './components/PairingDock';
 import { RadarPanel, type SelectedTarget } from './components/RadarPanel';
 import { TransferStage } from './components/TransferStage';
@@ -112,6 +113,7 @@ export function App() {
   const [approvalQueue, setApprovalQueue] = useState<IncomingApprovalRequest[]>([]);
   const [approvalDir, setApprovalDir] = useState('');
   const [approvalBusy, setApprovalBusy] = useState(false);
+  const [browserPurpose, setBrowserPurpose] = useState<'host' | 'approval'>('host');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [hubUrlInput, setHubUrlInput] = useState(baseUrl);
@@ -125,6 +127,7 @@ export function App() {
   const connectDialogRef = useRef<HTMLDialogElement>(null);
   const folderDialogRef = useRef<HTMLDialogElement>(null);
   const approvalDialogRef = useRef<HTMLDialogElement>(null);
+  const instantBrowserRef = useRef<HTMLDialogElement>(null);
   const approvalWaitersRef = useRef<Map<string, (accepted: boolean) => void>>(new Map());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
@@ -500,14 +503,22 @@ export function App() {
     }
   }
 
-  async function handlePickFolder() {
+  function handlePickFolder() {
     if (!serverInfo?.isHost) return;
+    setBrowserPurpose('host');
+    instantBrowserRef.current?.showModal();
+  }
+
+  async function handleNativeWindowsDialogFallback() {
     setPickingFolder(true);
     try {
       const result = await pickHostFolder(baseUrl);
       if (!result.cancelled) {
+        if (browserPurpose === 'approval') {
+          setApprovalDir(result.downloadDir);
+        }
         setServerInfo((prev) => (prev ? { ...prev, downloadDir: result.downloadDir } : prev));
-        notify(`Folder simpan diubah ke: ${result.downloadDir}`);
+        notify(`Folder simpan dipilih: ${result.downloadDir}`);
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal memilih folder.');
@@ -557,19 +568,9 @@ export function App() {
     }
   }
 
-  async function handlePickApprovalFolder() {
-    setPickingFolder(true);
-    try {
-      const result = await pickHostFolder(baseUrl);
-      if (!result.cancelled) {
-        setApprovalDir(result.downloadDir);
-        setServerInfo((prev) => (prev ? { ...prev, downloadDir: result.downloadDir } : prev));
-      }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Gagal memilih folder.');
-    } finally {
-      setPickingFolder(false);
-    }
+  function handlePickApprovalFolder() {
+    setBrowserPurpose('approval');
+    instantBrowserRef.current?.showModal();
   }
 
   async function handleAcceptIncomingApproval() {
@@ -997,10 +998,9 @@ export function App() {
             <button
               type="button"
               className="btn btn-subtle"
-              disabled={pickingFolder}
               onClick={handlePickApprovalFolder}
             >
-              {pickingFolder ? 'Membuka...' : 'Pilih Folder...'}
+              Pilih Folder...
             </button>
             {(serverInfo?.folderPresets ?? []).slice(0, 3).map((preset) => (
               <button
@@ -1036,6 +1036,31 @@ export function App() {
           </button>
         </div>
       </dialog>
+
+      {/* Instant In-App Folder Browser Modal */}
+      <FolderBrowserDialog
+        dialogRef={instantBrowserRef}
+        baseUrl={baseUrl}
+        initialDir={
+          browserPurpose === 'approval'
+            ? approvalDir || serverInfo?.downloadDir || ''
+            : serverInfo?.downloadDir || ''
+        }
+        presets={serverInfo?.folderPresets ?? []}
+        onSelectFolder={async (chosenPath) => {
+          if (browserPurpose === 'approval') {
+            setApprovalDir(chosenPath);
+            notify(`Folder tujuan disetel ke: ${chosenPath}`);
+          } else {
+            const updated = await updateHostSettings(baseUrl, { downloadDir: chosenPath });
+            if (updated.downloadDir) {
+              setServerInfo((prev) => (prev ? { ...prev, downloadDir: updated.downloadDir } : prev));
+              notify(`Folder simpan diubah ke: ${updated.downloadDir}`);
+            }
+          }
+        }}
+        onFallbackNativePicker={handleNativeWindowsDialogFallback}
+      />
 
       {/* Toast Live Region */}
       <div className="toast-region" role="region" aria-label="Notifikasi" aria-live="polite">
