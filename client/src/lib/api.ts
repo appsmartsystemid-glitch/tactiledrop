@@ -47,6 +47,11 @@ export interface TextClipItem {
   createdAt: number;
 }
 
+export interface FolderPreset {
+  label: string;
+  path: string;
+}
+
 export interface ServerInfoResponse {
   protocol: string;
   deviceId: string;
@@ -59,6 +64,8 @@ export interface ServerInfoResponse {
   lanAddresses: LanAddress[];
   primaryJoinUrl: string;
   maxFileSizeMb: number;
+  downloadDir?: string;
+  folderPresets?: FolderPreset[];
   radarPeers: RadarPeer[];
   webPeers: WebPeer[];
   files: SharedFileItem[];
@@ -110,8 +117,8 @@ export async function verifyPairingPin(
 
 export async function updateHostSettings(
   baseUrl: string,
-  patch: { requirePin?: boolean; deviceName?: string }
-): Promise<{ requirePin: boolean; deviceName: string }> {
+  patch: { requirePin?: boolean; deviceName?: string; downloadDir?: string }
+): Promise<{ requirePin: boolean; deviceName: string; downloadDir?: string }> {
   const res = await fetch(`${baseUrl}/api/settings`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -122,6 +129,24 @@ export async function updateHostSettings(
     throw new Error(data.error || 'Gagal memperbarui pengaturan.');
   }
   return data;
+}
+
+export async function pickHostFolder(
+  baseUrl: string
+): Promise<{ cancelled: boolean; downloadDir: string }> {
+  const res = await fetch(`${baseUrl}/api/host/pick-folder`, { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memilih folder.');
+  }
+  return data;
+}
+
+export async function openHostFolder(baseUrl: string): Promise<void> {
+  const res = await fetch(`${baseUrl}/api/host/open-folder`, { method: 'POST' });
+  if (!res.ok) {
+    throw new Error('Gagal membuka folder.');
+  }
 }
 
 export function uploadFilesWithProgress(params: {

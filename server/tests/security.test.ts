@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { validateDownloadDir, type ServerConfig } from '../src/config.js';
 import {
   extractSafeUrls,
   generatePairingPin,
@@ -13,7 +14,6 @@ import {
   verifySessionToken
 } from '../src/security.js';
 import { createServer } from '../src/app.js';
-import type { ServerConfig } from '../src/config.js';
 
 test('sanitizeFilename blocks path traversal and reserved Windows names', () => {
   assert.equal(sanitizeFilename('../../etc/passwd'), 'passwd');
@@ -70,7 +70,7 @@ test('Server enforces PIN auth, streams file upload/download, and handles WA tex
     allowedOrigins: []
   };
 
-  const ctx = await createServer(config, { enableDiscovery: false });
+  const ctx = await createServer(config, { enableDiscovery: false, persistSettings: false });
   try {
     const infoRes = await ctx.app.inject({ method: 'GET', url: '/api/info' });
     assert.equal(infoRes.statusCode, 200);
@@ -138,5 +138,82 @@ test('Server enforces PIN auth, streams file upload/download, and handles WA tex
   } finally {
     await ctx.app.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('validateDownloadDir rejects unsafe system paths and allows custom directory switching', async () => {
+  assert.throws(() => validateDownloadDir('relative/path'));
+  assert.throws(() => validateDownloadDir('C:\\Windows\\System32'));
+
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-a-'));
+  const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-b-'));
+  const settingsFile = path.join(dirA, 'settings.json');
+  const config: ServerConfig = {
+    port: 0,
+    host: '127.0.0.1',
+    discoveryPort: 0,
+    discoveryMulticastGroup: '239.255.47.47',
+    deviceId: 'test-device-2',
+    deviceName: 'Test Desktop 2',
+    sessionSecret: 'test-secret-0123456789abcdef0123456789',
+    downloadDir: dirA,
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    allowedOrigins: []
+  };
+
+  const ctx = await createServer(config, {
+    enableDiscovery: false,
+    persistSettings: true,
+    settingsPath: settingsFile
+  });
+  try {
+    // Non-loopback remote cannot change Desktop save folder
+    const remotePatch = await ctx.app.inject({
+      method: 'PATCH',
+      url: '/api/settings',
+      remoteAddress: '192.168.1.88',
+      payload: { downloadDir: dirB }
+    });
+    assert.equal(remotePatch.statusCode, 403);
+
+    const remotePick = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/pick-folder',
+      remoteAddress: '192.168.1.88'
+    });
+    assert.equal(remotePick.statusCode, 403);
+
+    // Host switches downloadDir to dirB
+    const hostPatch = await ctx.app.inject({
+      method: 'PATCH',
+      url: '/api/settings',
+      payload: { downloadDir: dirB }
+    });
+    assert.equal(hostPatch.statusCode, 200);
+    assert.equal(hostPatch.json().downloadDir, path.resolve(dirB));
+    assert.equal(
+      JSON.parse(fs.readFileSync(settingsFile, 'utf8')).downloadDir,
+      path.resolve(dirB)
+    );
+
+    // Subsequent upload saves into dirB
+    const boundary = '----TactileDirB';
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="foto.png"\r\nContent-Type: image/png\r\n\r\n`),
+      Buffer.from('PNGDATA'),
+      Buffer.from(`\r\n--${boundary}--\r\n`)
+    ]);
+    const uploadRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/upload',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: body
+    });
+    assert.equal(uploadRes.statusCode, 200);
+    assert.equal(fs.existsSync(path.join(dirB, 'foto.png')), true);
+  } finally {
+    await ctx.app.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
   }
 });

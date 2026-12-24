@@ -50,6 +50,99 @@ export interface ServerConfig {
   allowedOrigins: string[];
 }
 
+export interface UserSettings {
+  downloadDir?: string;
+  deviceName?: string;
+}
+
+export interface FolderPreset {
+  label: string;
+  path: string;
+}
+
+const BLOCKED_SYSTEM_PREFIXES = [
+  'c:\\windows',
+  'c:\\program files',
+  'c:\\program files (x86)',
+  'c:\\programdata',
+  '/system',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/etc',
+  '/boot',
+  '/dev',
+  '/proc',
+  '/sys'
+];
+
+export function validateDownloadDir(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0')) {
+    throw new Error('Path folder tidak valid.');
+  }
+  if (!path.isAbsolute(trimmed)) {
+    throw new Error('Gunakan path folder lengkap (absolut), misalnya D:\\Transfer-HP.');
+  }
+  const resolved = path.resolve(trimmed);
+  const normalizedLower = resolved.toLowerCase();
+
+  if (normalizedLower === 'c:\\') {
+    throw new Error('Tidak dapat menyimpan langsung ke root drive C:\\.');
+  }
+  for (const blocked of BLOCKED_SYSTEM_PREFIXES) {
+    if (normalizedLower === blocked || normalizedLower.startsWith(blocked + path.sep)) {
+      throw new Error('Folder sistem operasi tidak diizinkan sebagai lokasi simpan.');
+    }
+  }
+
+  fs.mkdirSync(resolved, { recursive: true });
+  const stat = fs.statSync(resolved);
+  if (!stat.isDirectory()) {
+    throw new Error('Target yang dipilih bukan folder.');
+  }
+  fs.accessSync(resolved, fs.constants.W_OK);
+  return resolved;
+}
+
+export function getSettingsFilePath(): string {
+  return path.join(PROJECT_ROOT, 'tactiledrop.settings.json');
+}
+
+export function loadUserSettings(settingsPath = getSettingsFilePath()): UserSettings {
+  try {
+    if (!fs.existsSync(settingsPath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as UserSettings;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveUserSettings(
+  patch: UserSettings,
+  settingsPath = getSettingsFilePath()
+): void {
+  const current = loadUserSettings(settingsPath);
+  const next = { ...current, ...patch };
+  fs.writeFileSync(settingsPath, JSON.stringify(next, null, 2), 'utf8');
+}
+
+export function getFolderPresets(): FolderPreset[] {
+  const home = os.homedir();
+  const presets: FolderPreset[] = [
+    { label: 'Default Proyek', path: path.join(PROJECT_ROOT, 'downloads') }
+  ];
+  if (home) {
+    presets.push(
+      { label: 'Downloads / TactileDrop', path: path.join(home, 'Downloads', 'TactileDrop') },
+      { label: 'Pictures / TactileDrop', path: path.join(home, 'Pictures', 'TactileDrop') },
+      { label: 'Desktop / TactileDrop', path: path.join(home, 'Desktop', 'TactileDrop') }
+    );
+  }
+  return presets;
+}
+
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   const parsed = Number.parseInt(raw ?? '', 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -59,10 +152,18 @@ export function loadConfig(): ServerConfig {
   const port = parsePositiveInt(process.env.PORT, 4747);
   const discoveryPort = parsePositiveInt(process.env.DISCOVERY_PORT, 4748);
   const maxFileSizeMb = parsePositiveInt(process.env.MAX_FILE_SIZE_MB, 4096);
-  const rawDownloadDir = (process.env.DOWNLOAD_DIR ?? '').trim();
-  const downloadDir = rawDownloadDir
-    ? path.resolve(rawDownloadDir)
-    : path.join(PROJECT_ROOT, 'downloads');
+  const saved = loadUserSettings();
+  const envDownloadDir = (process.env.DOWNLOAD_DIR ?? '').trim();
+
+  let downloadDir = path.join(PROJECT_ROOT, 'downloads');
+  const candidateDir = envDownloadDir || (saved.downloadDir ?? '').trim();
+  if (candidateDir) {
+    try {
+      downloadDir = validateDownloadDir(candidateDir);
+    } catch {
+      downloadDir = path.join(PROJECT_ROOT, 'downloads');
+    }
+  }
 
   fs.mkdirSync(downloadDir, { recursive: true });
 
@@ -70,7 +171,11 @@ export function loadConfig(): ServerConfig {
   const sessionSecret =
     envSecret.length >= 16 ? envSecret : crypto.randomBytes(32).toString('hex');
 
-  const deviceName = (process.env.DEVICE_NAME ?? '').trim() || os.hostname() || 'TactileDrop Hub';
+  const deviceName =
+    (saved.deviceName ?? '').trim() ||
+    (process.env.DEVICE_NAME ?? '').trim() ||
+    os.hostname() ||
+    'TactileDrop Hub';
   const deviceId = crypto
     .createHash('sha256')
     .update(`${os.hostname()}-${os.userInfo().username}-${port}`)

@@ -5,6 +5,8 @@ import {
   File as FileIcon,
   FileText,
   Film,
+  FolderCog,
+  FolderOpen,
   Image as ImageIcon,
   Music,
   Send,
@@ -21,6 +23,12 @@ interface TransferStageProps {
   uploading: boolean;
   baseUrl: string;
   token: string | null;
+  isHost: boolean;
+  downloadDir?: string;
+  pickingFolder?: boolean;
+  onPickFolder: () => Promise<void>;
+  onOpenFolderModal: () => void;
+  onOpenFolderExplorer: () => Promise<void>;
   onUploadFiles: (files: File[]) => Promise<void>;
   onDeleteFile: (id: string) => Promise<void>;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
@@ -46,6 +54,12 @@ export function TransferStage({
   uploading,
   baseUrl,
   token,
+  isHost,
+  downloadDir,
+  pickingFolder,
+  onPickFolder,
+  onOpenFolderModal,
+  onOpenFolderExplorer,
   onUploadFiles,
   onDeleteFile,
   fileInputRef,
@@ -177,6 +191,40 @@ export function TransferStage({
             value={uploadProgress.percent}
             aria-label="Progres pengiriman file"
           />
+        </div>
+      )}
+
+      {isHost && downloadDir && (
+        <div className="folder-bar">
+          <div className="folder-path-wrap">
+            <span className="panel-kicker">Lokasi Simpan File Masuk (HP → Desktop)</span>
+            <div className="folder-path mono" title={downloadDir}>
+              {downloadDir}
+            </div>
+          </div>
+          <div className="folder-actions">
+            <button
+              type="button"
+              className="btn btn-subtle"
+              disabled={pickingFolder}
+              onClick={onPickFolder}
+            >
+              <FolderOpen size={15} aria-hidden="true" />
+              {pickingFolder ? 'Membuka...' : 'Pilih Folder'}
+            </button>
+            <button type="button" className="btn" onClick={onOpenFolderModal}>
+              <FolderCog size={15} aria-hidden="true" />
+              Preset / Path
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={onOpenFolderExplorer}
+              aria-label="Buka folder simpan di Windows Explorer"
+            >
+              Buka
+            </button>
+          </div>
         </div>
       )}
 

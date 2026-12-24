@@ -11,6 +11,7 @@ client/dist/
 .env
 .env.*
 !.env.example
+tactiledrop.settings.json
 
 # Received Transfers / Temp Uploads
 downloads/

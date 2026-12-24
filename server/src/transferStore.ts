@@ -16,6 +16,7 @@ export interface FileRecord {
   targetPeerId?: string;
   targetPeerName?: string;
   createdAt: number;
+  rootDir: string;
   diskPath: string;
 }
 
@@ -82,12 +83,16 @@ export class TransferStore {
     return this.files.get(id);
   }
 
-  listFiles(downloadRoot: string): PublicFileRecord[] {
-    const resolvedRoot = path.resolve(downloadRoot);
+  listFiles(allowedRoots: Set<string> | string): PublicFileRecord[] {
+    const roots =
+      typeof allowedRoots === 'string'
+        ? [path.resolve(allowedRoots)]
+        : Array.from(allowedRoots).map((r) => path.resolve(r));
     const items: PublicFileRecord[] = [];
     for (const record of this.files.values()) {
       const resolvedPath = path.resolve(record.diskPath);
-      if (resolvedPath.startsWith(resolvedRoot + path.sep) && fs.existsSync(resolvedPath)) {
+      const isInsideAllowed = roots.some((root) => resolvedPath.startsWith(root + path.sep));
+      if (isInsideAllowed && fs.existsSync(resolvedPath)) {
         items.push(this.toPublicFile(record));
       }
     }

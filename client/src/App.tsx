@@ -13,6 +13,8 @@ import {
 import {
   deleteTransferItem,
   fetchServerInfo,
+  openHostFolder,
+  pickHostFolder,
   pushToNativePeer,
   sendTextClip,
   updateHostSettings,
@@ -98,6 +100,9 @@ export function App() {
   );
 
   const [nativeRunning, setNativeRunning] = useState(false);
+  const [pickingFolder, setPickingFolder] = useState(false);
+  const [folderDraft, setFolderDraft] = useState('');
+  const [folderError, setFolderError] = useState('');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [hubUrlInput, setHubUrlInput] = useState(baseUrl);
@@ -109,6 +114,7 @@ export function App() {
 
   const pinDialogRef = useRef<HTMLDialogElement>(null);
   const connectDialogRef = useRef<HTMLDialogElement>(null);
+  const folderDialogRef = useRef<HTMLDialogElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const isNative = useMemo(() => isCapacitorNative(), []);
@@ -395,6 +401,44 @@ export function App() {
     }
   }
 
+  async function handlePickFolder() {
+    if (!serverInfo?.isHost) return;
+    setPickingFolder(true);
+    try {
+      const result = await pickHostFolder(baseUrl);
+      if (!result.cancelled) {
+        setServerInfo((prev) => (prev ? { ...prev, downloadDir: result.downloadDir } : prev));
+        notify(`Folder simpan diubah ke: ${result.downloadDir}`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal memilih folder.');
+    } finally {
+      setPickingFolder(false);
+    }
+  }
+
+  async function handleSaveManualFolder(targetPath: string) {
+    setFolderError('');
+    try {
+      const updated = await updateHostSettings(baseUrl, { downloadDir: targetPath });
+      if (updated.downloadDir) {
+        setServerInfo((prev) => (prev ? { ...prev, downloadDir: updated.downloadDir } : prev));
+        notify(`Folder simpan diubah ke: ${updated.downloadDir}`);
+      }
+      folderDialogRef.current?.close();
+    } catch (err) {
+      setFolderError(err instanceof Error ? err.message : 'Folder tidak valid.');
+    }
+  }
+
+  async function handleOpenFolderExplorer() {
+    try {
+      await openHostFolder(baseUrl);
+    } catch {
+      notify('Gagal membuka folder di Explorer.');
+    }
+  }
+
   async function handleToggleNativeHost() {
     if (nativeRunning) {
       await stopNativeHost();
@@ -511,6 +555,16 @@ export function App() {
             uploading={uploading}
             baseUrl={baseUrl}
             token={token}
+            isHost={Boolean(serverInfo?.isHost)}
+            downloadDir={serverInfo?.downloadDir}
+            pickingFolder={pickingFolder}
+            onPickFolder={handlePickFolder}
+            onOpenFolderModal={() => {
+              setFolderDraft(serverInfo?.downloadDir ?? '');
+              setFolderError('');
+              folderDialogRef.current?.showModal();
+            }}
+            onOpenFolderExplorer={handleOpenFolderExplorer}
             onUploadFiles={handleUploadFiles}
             onDeleteFile={handleDeleteFile}
             fileInputRef={fileInputRef}
@@ -657,6 +711,78 @@ export function App() {
             </button>
             <button type="submit" className="btn btn-primary">
               Simpan & Sambungkan
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      {/* Desktop Save Folder Modal */}
+      <dialog
+        ref={folderDialogRef}
+        className="tactile-dialog"
+        aria-labelledby="folder-dialog-title"
+        onClose={() => {
+          if (folderDialogRef.current) folderDialogRef.current.returnValue = '';
+        }}
+      >
+        <h2 id="folder-dialog-title" className="dialog-title">
+          Pilih Folder Simpan (HP → Desktop)
+        </h2>
+        <p className="panel-kicker">
+          Semua file yang dikirim dari HP akan langsung tersimpan ke folder pilihan ini.
+        </p>
+
+        {(serverInfo?.folderPresets ?? []).length > 0 && (
+          <div className="preset-grid">
+            {(serverInfo?.folderPresets ?? []).map((preset) => (
+              <button
+                key={preset.path}
+                type="button"
+                className="btn btn-subtle"
+                style={{ justifyContent: 'flex-start', textAlign: 'left' }}
+                onClick={() => handleSaveManualFolder(preset.path)}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {preset.label}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSaveManualFolder(folderDraft);
+          }}
+        >
+          <label htmlFor="folder-path-input" className="panel-kicker">
+            Atau ketik path folder langsung
+          </label>
+          <input
+            id="folder-path-input"
+            type="text"
+            className="dialog-input mono"
+            placeholder="Contoh: D:\Transfer-HP"
+            value={folderDraft}
+            onChange={(e) => setFolderDraft(e.target.value)}
+            maxLength={512}
+          />
+          {folderError && (
+            <p style={{ color: 'var(--danger)', fontSize: '0.82rem', margin: '4px 0' }}>
+              {folderError}
+            </p>
+          )}
+          <div className="dialog-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => folderDialogRef.current?.close()}
+            >
+              Batal
+            </button>
+            <button type="submit" className="btn btn-primary">
+              Simpan Folder
             </button>
           </div>
         </form>

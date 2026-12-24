@@ -1,9 +1,11 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import sea from 'node:sea';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
+import { promisify } from 'node:util';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
@@ -11,7 +13,15 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import QRCode from 'qrcode';
 import { z } from 'zod';
-import { getLanAddresses, isSeaRuntime, PROJECT_ROOT, type ServerConfig } from './config.js';
+import {
+  getFolderPresets,
+  getLanAddresses,
+  isSeaRuntime,
+  PROJECT_ROOT,
+  saveUserSettings,
+  validateDownloadDir,
+  type ServerConfig
+} from './config.js';
 import { DiscoveryService } from './discovery.js';
 import {
   generatePairingPin,
@@ -52,10 +62,41 @@ const TextSendSchema = z.object({
   targetPeerId: z.string().trim().max(64).optional()
 });
 
+const execFileAsync = promisify(execFile);
+
 const SettingsUpdateSchema = z.object({
   requirePin: z.boolean().optional(),
-  deviceName: z.string().trim().min(1).max(64).optional()
+  deviceName: z.string().trim().min(1).max(64).optional(),
+  downloadDir: z.string().trim().min(1).max(512).optional()
 });
+
+async function pickNativeWindowsFolder(initialDir: string): Promise<string | null> {
+  if (process.platform !== 'win32') {
+    throw new Error('Dialog pemilih folder bawaan hanya tersedia di Windows Desktop.');
+  }
+  const escapedInitial = initialDir.replace(/'/g, "''");
+  const psScript = [
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '$owner = New-Object System.Windows.Forms.Form',
+    '$owner.TopMost = $true',
+    '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
+    "$dialog.Description = 'Pilih folder tujuan penyimpanan file dari HP'",
+    '$dialog.UseDescriptionForTitle = $true',
+    '$dialog.ShowNewFolderButton = $true',
+    `if (Test-Path '${escapedInitial}') { $dialog.SelectedPath = '${escapedInitial}' }`,
+    '$result = $dialog.ShowDialog($owner)',
+    '$owner.Dispose()',
+    'if ($result -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }'
+  ].join('; ');
+
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-STA', '-Command', psScript],
+    { timeout: 120_000 }
+  );
+  const chosen = stdout.trim();
+  return chosen || null;
+}
 
 const PeerPushSchema = z.object({
   peerUrl: z.string().url(),
@@ -107,7 +148,12 @@ export interface TactileServerContext {
 
 export async function createServer(
   config: ServerConfig,
-  options?: { enableDiscovery?: boolean; clientDistDir?: string }
+  options?: {
+    enableDiscovery?: boolean;
+    clientDistDir?: string;
+    persistSettings?: boolean;
+    settingsPath?: string;
+  }
 ): Promise<TactileServerContext> {
   const app = Fastify({
     logger: false,
@@ -125,6 +171,8 @@ export async function createServer(
 
   let currentDeviceName = config.deviceName;
   let requirePin = true;
+  const persistSettings = options?.persistSettings !== false;
+  const allowedDownloadRoots = new Set<string>([path.resolve(config.downloadDir)]);
   const pairingPin = generatePairingPin();
   const pairLimiter = new SlidingWindowLimiter(60_000, 20);
   const writeLimiter = new SlidingWindowLimiter(10_000, 60);
@@ -146,7 +194,7 @@ export async function createServer(
     broadcast('state_sync', {
       radarPeers: discovery.listPeers(),
       webPeers: store.listWebPeers(),
-      files: store.listFiles(config.downloadDir),
+      files: store.listFiles(allowedDownloadRoots),
       textClips: store.listTextClips()
     });
   }
@@ -226,9 +274,11 @@ export async function createServer(
       })),
       primaryJoinUrl: requirePin ? `${primaryUrl}/?pin=${pairingPin}` : primaryUrl,
       maxFileSizeMb: Math.round(config.maxFileSizeBytes / (1024 * 1024)),
+      downloadDir: isHost ? config.downloadDir : undefined,
+      folderPresets: isHost ? getFolderPresets() : undefined,
       radarPeers: discovery.listPeers(),
       webPeers: store.listWebPeers(),
-      files: isAuthorizedRequest(request) ? store.listFiles(config.downloadDir) : [],
+      files: isAuthorizedRequest(request) ? store.listFiles(allowedDownloadRoots) : [],
       textClips: isAuthorizedRequest(request) ? store.listTextClips() : []
     };
   });
@@ -286,7 +336,17 @@ export async function createServer(
     };
   });
 
-  // Host settings (PIN lock & device name) — localhost host only
+  function applyDownloadDir(rawDir: string): string {
+    const validated = validateDownloadDir(rawDir);
+    config.downloadDir = validated;
+    allowedDownloadRoots.add(validated);
+    if (persistSettings) {
+      saveUserSettings({ downloadDir: validated }, options?.settingsPath);
+    }
+    return validated;
+  }
+
+  // Host settings (PIN lock, device name & save folder) — localhost host only
   app.patch('/api/settings', async (request, reply) => {
     if (!isLoopbackIp(request.ip)) {
       return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa mengubah pengaturan.' });
@@ -300,9 +360,55 @@ export async function createServer(
     }
     if (parsed.data.deviceName) {
       currentDeviceName = sanitizePlainText(parsed.data.deviceName, 64) || currentDeviceName;
+      if (persistSettings) {
+        saveUserSettings({ deviceName: currentDeviceName }, options?.settingsPath);
+      }
+    }
+    if (parsed.data.downloadDir) {
+      try {
+        applyDownloadDir(parsed.data.downloadDir);
+      } catch (err) {
+        return reply.code(400).send({
+          error: err instanceof Error ? err.message : 'Folder simpan tidak dapat digunakan.'
+        });
+      }
     }
     broadcast('settings_changed', { requirePin, deviceName: currentDeviceName });
-    return { requirePin, deviceName: currentDeviceName };
+    return {
+      requirePin,
+      deviceName: currentDeviceName,
+      downloadDir: config.downloadDir
+    };
+  });
+
+  // Native Windows folder picker (host localhost only)
+  app.post('/api/host/pick-folder', async (request, reply) => {
+    if (!isLoopbackIp(request.ip)) {
+      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa memilih folder.' });
+    }
+    try {
+      const picked = await pickNativeWindowsFolder(config.downloadDir);
+      if (!picked) {
+        return { cancelled: true, downloadDir: config.downloadDir };
+      }
+      const savedDir = applyDownloadDir(picked);
+      return { cancelled: false, downloadDir: savedDir };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Gagal membuka pemilih folder.'
+      });
+    }
+  });
+
+  // Open current save folder in Explorer (host localhost only)
+  app.post('/api/host/open-folder', async (request, reply) => {
+    if (!isLoopbackIp(request.ip)) {
+      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa membuka folder.' });
+    }
+    if (process.platform === 'win32') {
+      execFile('explorer.exe', [config.downloadDir], () => {});
+    }
+    return { opened: true, downloadDir: config.downloadDir };
   });
 
   // Optional approval request before transfer
@@ -439,6 +545,7 @@ export async function createServer(
         senderId,
         targetPeerId,
         targetPeerName,
+        rootDir: config.downloadDir,
         diskPath: fullPath
       });
       uploaded.push(saved);
@@ -465,9 +572,13 @@ export async function createServer(
       return reply.code(404).send({ error: 'File tidak ditemukan.' });
     }
 
-    const resolvedRoot = path.resolve(config.downloadDir);
+    const resolvedRoot = path.resolve(record.rootDir);
     const resolvedFile = path.resolve(record.diskPath);
-    if (!resolvedFile.startsWith(resolvedRoot + path.sep) || !fs.existsSync(resolvedFile)) {
+    if (
+      !allowedDownloadRoots.has(resolvedRoot) ||
+      !resolvedFile.startsWith(resolvedRoot + path.sep) ||
+      !fs.existsSync(resolvedFile)
+    ) {
       return reply.code(404).send({ error: 'File sudah tidak tersedia di penyimpanan.' });
     }
 
