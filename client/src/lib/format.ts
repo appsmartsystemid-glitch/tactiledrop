@@ -71,3 +71,45 @@ export async function copyTextSafely(text: string): Promise<boolean> {
     previousFocus?.focus?.({ preventScroll: true });
   }
 }
+
+export interface ParsedJoinQrPayload {
+  hubUrl: string;
+  pin?: string;
+}
+
+/**
+ * Validates and extracts a local HayyanDrop hub URL and optional pairing PIN from a scanned QR code.
+ * Rejects non-HTTP(S) schemes (e.g. javascript:, data:) to guard against malicious QR payloads.
+ */
+export function parseJoinQrPayload(raw: string): ParsedJoinQrPayload | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    const isPrivateOrLocal =
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.endsWith('.local') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('10.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+
+    if (!isPrivateOrLocal) {
+      return null;
+    }
+
+    const rawPin = parsed.searchParams.get('pin')?.trim() ?? '';
+    const pin = /^\d{4,12}$/.test(rawPin) ? rawPin : undefined;
+    return {
+      hubUrl: parsed.origin,
+      pin
+    };
+  } catch {
+    return null;
+  }
+}

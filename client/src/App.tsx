@@ -7,6 +7,7 @@ import {
   Moon,
   Power,
   QrCode,
+  ScanLine,
   ShieldCheck,
   Sun,
   X
@@ -35,7 +36,8 @@ import {
 import {
   detectClientPlatform,
   formatBytes,
-  getDefaultDeviceLabel
+  getDefaultDeviceLabel,
+  type ParsedJoinQrPayload
 } from './lib/format';
 import {
   isCapacitorNative,
@@ -45,6 +47,7 @@ import {
 } from './lib/nativeBridge';
 import { FolderBrowserDialog } from './components/FolderBrowserDialog';
 import { PairingDock } from './components/PairingDock';
+import { QrScannerDialog } from './components/QrScannerDialog';
 import { RadarPanel, type SelectedTarget } from './components/RadarPanel';
 import { TransferStage } from './components/TransferStage';
 import { WaClipboardCard } from './components/WaClipboardCard';
@@ -122,6 +125,7 @@ export function App() {
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [shuttingDown, setShuttingDown] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [lanNoticeDismissed, setLanNoticeDismissed] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem('tactiledrop-lan-notice-dismissed') === '1';
@@ -674,6 +678,47 @@ export function App() {
     notify(`Menghubungkan ke ${trimmed}`);
   }
 
+  async function handleQrScanned(payload: ParsedJoinQrPayload) {
+    setBaseUrl(payload.hubUrl);
+    setHubUrlInput(payload.hubUrl);
+    try {
+      localStorage.setItem('tactiledrop-hub-url', payload.hubUrl);
+    } catch {
+      // Ignore storage error
+    }
+
+    if (payload.pin) {
+      try {
+        const verified = await verifyPairingPin(
+          payload.hubUrl,
+          payload.pin,
+          myName,
+          detectClientPlatform()
+        );
+        setToken(verified.token);
+        try {
+          sessionStorage.setItem('tactiledrop-token', verified.token);
+        } catch {
+          // Ignore storage error
+        }
+        selectTab('files');
+        notify('Terhubung otomatis lewat Scan QR!');
+        return;
+      } catch {
+        // Fall through to clear old token and prompt PIN if needed
+      }
+    }
+
+    setToken(null);
+    try {
+      sessionStorage.removeItem('tactiledrop-token');
+    } catch {
+      // Ignore
+    }
+    selectTab('files');
+    notify(`Menghubungkan ke ${payload.hubUrl}`);
+  }
+
   const peerCount = (serverInfo?.radarPeers.length ?? 0) + (serverInfo?.webPeers.length ?? 0);
 
   return (
@@ -697,6 +742,18 @@ export function App() {
         </div>
 
         <div className="topbar-controls">
+          {(!serverInfo?.isHost || isNative) && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setScannerOpen(true)}
+              aria-label="Scan QR Code dengan kamera"
+            >
+              <ScanLine size={14} aria-hidden="true" />
+              <span>Scan QR</span>
+            </button>
+          )}
+
           <button
             type="button"
             className="btn btn-sm"
@@ -704,7 +761,7 @@ export function App() {
             aria-label="Ubah nama perangkat atau alamat hub"
           >
             <Laptop size={14} aria-hidden="true" />
-            <span>{myName}</span>
+            <span className="device-chip-name">{myName}</span>
           </button>
 
           <button
@@ -816,12 +873,32 @@ export function App() {
             webPeers={serverInfo?.webPeers ?? []}
             selectedTarget={selectedTarget}
             onSelectTarget={(target) => {
+              if (
+                isNative &&
+                !nativeRunning &&
+                target.kind === 'native-peer' &&
+                target.url &&
+                target.url !== baseUrl
+              ) {
+                setBaseUrl(target.url);
+                setHubUrlInput(target.url);
+                setToken(null);
+                try {
+                  localStorage.setItem('tactiledrop-hub-url', target.url);
+                } catch {
+                  // Ignore
+                }
+                selectTab('files');
+                notify(`Menghubungkan ke ${target.name}...`);
+                return;
+              }
               setSelectedTarget(target);
               selectTab('files');
             }}
             onRefresh={loadHub}
             onToggleNativeHost={handleToggleNativeHost}
             onOpenConnectDialog={() => connectDialogRef.current?.showModal()}
+            onOpenQrScanner={() => setScannerOpen(true)}
           />
 
           <hr className="section-divider" />
@@ -1171,6 +1248,13 @@ export function App() {
           }
         }}
         onFallbackNativePicker={handleNativeWindowsDialogFallback}
+      />
+
+      {/* Camera QR Scanner Modal (APK + Mobile Browser) */}
+      <QrScannerDialog
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={handleQrScanned}
       />
 
       {/* Toast Live Region */}

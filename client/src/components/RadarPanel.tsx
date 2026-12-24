@@ -1,4 +1,4 @@
-import { Laptop, Radio, RefreshCw, Smartphone, Wifi } from 'lucide-react';
+import { Laptop, Radio, RefreshCw, ScanLine, Smartphone, Wifi } from 'lucide-react';
 import type { RadarPeer, WebPeer } from '../lib/api';
 
 export interface SelectedTarget {
@@ -20,6 +20,7 @@ interface RadarPanelProps {
   onRefresh: () => void;
   onToggleNativeHost: () => void;
   onOpenConnectDialog: () => void;
+  onOpenQrScanner?: () => void;
 }
 
 function PlatformIcon({ platform }: { platform: string }) {
@@ -40,7 +41,8 @@ export function RadarPanel({
   onSelectTarget,
   onRefresh,
   onToggleNativeHost,
-  onOpenConnectDialog
+  onOpenConnectDialog,
+  onOpenQrScanner
 }: RadarPanelProps) {
   const totalNearby = radarPeers.length + webPeers.length;
 
@@ -68,15 +70,25 @@ export function RadarPanel({
         </button>
       </div>
 
-      {isNativeApp && (
+      {(isNativeApp || !isHost) && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
-          <button type="button" className="btn btn-primary btn-sm" onClick={onToggleNativeHost}>
-            <Wifi size={15} aria-hidden="true" />
-            {nativeRunning ? 'Matikan Receiver HP' : 'Aktifkan Receiver HP'}
-          </button>
-          <button type="button" className="btn btn-sm" onClick={onOpenConnectDialog}>
-            Hubungkan IP
-          </button>
+          {onOpenQrScanner && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onOpenQrScanner}>
+              <ScanLine size={15} aria-hidden="true" />
+              Scan QR Kamera
+            </button>
+          )}
+          {isNativeApp && (
+            <>
+              <button type="button" className="btn btn-subtle btn-sm" onClick={onToggleNativeHost}>
+                <Wifi size={15} aria-hidden="true" />
+                {nativeRunning ? 'Matikan Receiver HP' : 'Aktifkan Receiver HP'}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={onOpenConnectDialog}>
+                Hubungkan IP
+              </button>
+            </>
+          )}
         </div>
       )}
 
