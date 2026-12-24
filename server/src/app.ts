@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import sea from 'node:sea';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
@@ -10,7 +11,7 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import QRCode from 'qrcode';
 import { z } from 'zod';
-import { getLanAddresses, PROJECT_ROOT, type ServerConfig } from './config.js';
+import { getLanAddresses, isSeaRuntime, PROJECT_ROOT, type ServerConfig } from './config.js';
 import { DiscoveryService } from './discovery.js';
 import {
   generatePairingPin,
@@ -654,9 +655,58 @@ export async function createServer(
     });
   });
 
-  // Serve built frontend static files in production
+  // Serve built frontend static files (SEA assets, embedded portable assets, or disk folder)
   const clientDistDir = options?.clientDistDir ?? path.join(PROJECT_ROOT, 'client', 'dist');
-  if (fs.existsSync(clientDistDir)) {
+  const embeddedAssets = (globalThis as { __TACTILEDROP_ASSETS__?: Record<string, string> })
+    .__TACTILEDROP_ASSETS__;
+  if (isSeaRuntime() || embeddedAssets) {
+    const mimeTypes: Record<string, string> = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.woff2': 'font/woff2',
+      '.woff': 'font/woff',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.json': 'application/json; charset=utf-8',
+      '.webmanifest': 'application/manifest+json; charset=utf-8'
+    };
+    const seaAssetKeys = isSeaRuntime() ? new Set(sea.getAssetKeys()) : null;
+
+    app.setNotFoundHandler((request, reply) => {
+      if (request.url.startsWith('/api/') || request.url.startsWith('/ws')) {
+        return reply.code(404).send({ error: 'Endpoint tidak ditemukan.' });
+      }
+      const rawPath = (request.url.split('?')[0] || '/').replace(/\\/g, '/');
+      const normalized = path.posix.normalize(rawPath).replace(/^\/+/, '');
+      const candidateKey =
+        normalized && !normalized.startsWith('..')
+          ? `client/${normalized}`
+          : 'client/index.html';
+
+      if (seaAssetKeys) {
+        const resolvedKey = seaAssetKeys.has(candidateKey) ? candidateKey : 'client/index.html';
+        if (!seaAssetKeys.has(resolvedKey)) {
+          return reply.code(404).send({ error: 'Aset UI tidak ditemukan.' });
+        }
+        const ext = path.posix.extname(resolvedKey).toLowerCase();
+        reply.code(200).type(mimeTypes[ext] ?? 'application/octet-stream');
+        return reply.send(Buffer.from(sea.getRawAsset(resolvedKey)));
+      }
+
+      if (embeddedAssets) {
+        const resolvedKey = embeddedAssets[candidateKey] ? candidateKey : 'client/index.html';
+        const base64Data = embeddedAssets[resolvedKey];
+        if (!base64Data) {
+          return reply.code(404).send({ error: 'Aset UI tidak ditemukan.' });
+        }
+        const ext = path.posix.extname(resolvedKey).toLowerCase();
+        reply.code(200).type(mimeTypes[ext] ?? 'application/octet-stream');
+        return reply.send(Buffer.from(base64Data, 'base64'));
+      }
+      return reply.code(404).send({ error: 'Aset UI tidak ditemukan.' });
+    });
+  } else if (fs.existsSync(clientDistDir)) {
     await app.register(fastifyStatic, {
       root: clientDistDir,
       prefix: '/'
@@ -666,7 +716,7 @@ export async function createServer(
       if (request.url.startsWith('/api/') || request.url.startsWith('/ws')) {
         return reply.code(404).send({ error: 'Endpoint tidak ditemukan.' });
       }
-      return reply.sendFile('index.html');
+      return reply.code(200).sendFile('index.html');
     });
   }
 

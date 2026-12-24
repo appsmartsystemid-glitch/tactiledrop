@@ -4,22 +4,23 @@ Tools transfer cepat **100% offline** (tanpa internet, tanpa login, tanpa iklan)
 
 ## 1. Menjalankan Sekarang di Windows (Langsung Pakai via Wi-Fi / Hotspot)
 
-1. Salin konfigurasi lingkungan (opsional):
-   ```powershell
-   copy .env.example .env
-   ```
-2. Build & jalankan server lokal:
+1. **Di Windows + HP (Mode Developer / Node.js):**
+   Salin `.env.example` ke `.env` (opsional), lalu jalankan:
    ```powershell
    npm run build
    npm start
    ```
-   Atau mode pengembangan:
+   Atau klik ganda `Start-TactileDrop.bat`.
+2. **Single Portable `.exe` & Paket Portable Windows (Untuk PC Kantor Tanpa Install Node.js):**
    ```powershell
-   npm run dev
+   npm run build:exe
+   npm run build:portable
    ```
+   * `release/TactileDrop.exe`: single file `.exe` (untuk PC tanpa kebijakan blokir unsigned exe).
+   * `release/TactileDrop-Portable/`: berisi `TactileDrop.bat`, `node.exe` resmi (signed OpenJS Foundation — lolos Windows 11 Smart App Control), dan `tactiledrop.cjs`.
+   * File yang diterima dari HP otomatis tersimpan di folder `downloads` tepat di sebelah executable.
 3. Buka URL Desktop yang muncul di terminal (default: `http://localhost:4747`).
 4. Pastikan HP dan Desktop terhubung ke **Wi-Fi atau Hotspot HP yang sama** (kuota internet mati pun tetap jalan), lalu **scan QR Code** di layar Desktop menggunakan kamera HP.
-5. Semua file masuk dari HP tersimpan otomatis di folder `./downloads` (atau sesuai `DOWNLOAD_DIR` di `.env`).
 
 ## 2. Build Android `.apk` Online (Tanpa Install Android SDK di Laptop)
 

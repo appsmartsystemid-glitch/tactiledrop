@@ -10,11 +10,14 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "npm run build --workspace=client && npm run build --workspace=server",
+    "build:exe": "npm run build --workspace=client && node scripts/build-exe.mjs",
+    "build:portable": "npm run build --workspace=client && node scripts/build-portable.mjs",
     "start": "node server/dist/index.js",
     "test": "npm test --workspace=server && npm test --workspace=client",
     "cap:sync": "npm run build --workspace=client && npx cap sync android"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.2.0"
+    "@capacitor/cli": "^7.2.0",
+    "postject": "^1.0.0-alpha.6"
   }
 }

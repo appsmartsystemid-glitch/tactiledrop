@@ -2,11 +2,32 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import sea from 'node:sea';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
+export function isSeaRuntime(): boolean {
+  try {
+    return sea.isSea();
+  } catch {
+    return false;
+  }
+}
+
+function resolveProjectRoot(): string {
+  if (isSeaRuntime()) {
+    return path.dirname(process.execPath);
+  }
+  if (process.env.TACTILEDROP_PORTABLE === '1' && process.argv[1]) {
+    return path.dirname(path.resolve(process.argv[1]));
+  }
+  if (typeof __dirname !== 'undefined') {
+    return path.resolve(__dirname, '..', '..');
+  }
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+}
+
+export const PROJECT_ROOT = resolveProjectRoot();
 
 dotenv.config({ path: path.join(PROJECT_ROOT, '.env') });
 

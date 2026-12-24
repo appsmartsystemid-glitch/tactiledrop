@@ -1,4 +1,4 @@
-name: Build TactileDrop Android APK
+name: Build TactileDrop Android APK & Windows EXE
 
 on:
   workflow_dispatch:
@@ -75,3 +75,30 @@ jobs:
         with:
           name: TactileDrop-APK
           path: dist-apk/*.apk
+
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build single TactileDrop.exe and Smart-App-Control-friendly Portable bundle
+        run: |
+          npm run build:exe
+          node scripts/build-portable.mjs
+
+      - name: Upload Windows Portable EXE and Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: TactileDrop-Windows
+          path: |
+            release/TactileDrop.exe
+            release/TactileDrop-Portable/**
