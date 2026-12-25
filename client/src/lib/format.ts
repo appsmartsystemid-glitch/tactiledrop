@@ -40,6 +40,25 @@ export function getDefaultDeviceLabel(): string {
   return 'Perangkat Browser';
 }
 
+export function extractSafeUrlsClient(text: string): string[] {
+  const matches = text.match(/https?:\/\/[^\s<>"'\])]+/gi) ?? [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of matches) {
+    try {
+      const u = new URL(raw);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      if (!seen.has(u.href)) {
+        seen.add(u.href);
+        out.push(u.href);
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
+  }
+  return out;
+}
+
 /**
  * Clipboard copy with synchronous execCommand fallback so 1-click Copy works
  * reliably over HTTP LAN (http://192.168.x.x) where navigator.clipboard may be unavailable.
@@ -72,24 +91,61 @@ export async function copyTextSafely(text: string): Promise<boolean> {
   }
 }
 
-export interface ParsedJoinQrPayload {
-  hubUrl: string;
-  pin?: string;
+export type ParsedJoinQrPayload =
+  | {
+      kind: 'offline';
+      hubUrl: string;
+      pin?: string;
+    }
+  | {
+      kind: 'online';
+      roomCode: string;
+      hubUrl?: string;
+    };
+
+export function normalizeRoomCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
 }
 
 /**
- * Validates and extracts a local HayyanDrop hub URL and optional pairing PIN from a scanned QR code.
- * Rejects non-HTTP(S) schemes (e.g. javascript:, data:) to guard against malicious QR payloads.
+ * Validates and extracts a local HayyanDrop offline hub URL (or online room QR)
+ * from a scanned QR code while blocking unsafe URI schemes and arbitrary external links.
  */
 export function parseJoinQrPayload(raw: string): ParsedJoinQrPayload | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 512) return null;
 
+  if (/^[A-Z0-9]{4,12}$/i.test(trimmed)) {
+    return {
+      kind: 'online',
+      roomCode: normalizeRoomCode(trimmed)
+    };
+  }
+
   try {
     const parsed = new URL(trimmed);
+
+    if (parsed.protocol === 'hayyandrop:') {
+      const room = normalizeRoomCode(parsed.searchParams.get('room') ?? '');
+      if (/^[A-Z0-9-]{4,12}$/.test(room)) {
+        return { kind: 'online', roomCode: room };
+      }
+      return null;
+    }
+
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null;
     }
+
+    const onlineRoom = normalizeRoomCode(parsed.searchParams.get('online') ?? '');
+    if (/^[A-Z0-9-]{4,12}$/.test(onlineRoom)) {
+      return {
+        kind: 'online',
+        roomCode: onlineRoom,
+        hubUrl: parsed.origin
+      };
+    }
+
     const host = parsed.hostname.toLowerCase();
     const isPrivateOrLocal =
       host === 'localhost' ||
@@ -97,7 +153,8 @@ export function parseJoinQrPayload(raw: string): ParsedJoinQrPayload | null {
       host.endsWith('.local') ||
       host.startsWith('192.168.') ||
       host.startsWith('10.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
 
     if (!isPrivateOrLocal) {
       return null;
@@ -106,6 +163,7 @@ export function parseJoinQrPayload(raw: string): ParsedJoinQrPayload | null {
     const rawPin = parsed.searchParams.get('pin')?.trim() ?? '';
     const pin = /^\d{4,12}$/.test(rawPin) ? rawPin : undefined;
     return {
+      kind: 'offline',
       hubUrl: parsed.origin,
       pin
     };

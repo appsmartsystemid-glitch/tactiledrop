@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, Copy, QrCode, ShieldCheck } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, QrCode, ShieldCheck } from 'lucide-react';
 import type { LanAddress } from '../lib/api';
 import { copyTextSafely } from '../lib/format';
 
@@ -24,11 +24,17 @@ export function PairingDock({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [clientExpanded, setClientExpanded] = useState(false);
 
   const activeLan = lanAddresses[selectedIdx] ?? lanAddresses[0];
-  const joinUrl = activeLan?.joinUrl ?? window.location.origin;
+  const joinUrl = activeLan?.joinUrl ?? '';
+  const shouldRenderQrCard = (isHost || clientExpanded) && Boolean(joinUrl);
 
   useEffect(() => {
+    if (!shouldRenderQrCard || !joinUrl) {
+      setQrDataUrl('');
+      return;
+    }
     let active = true;
     QRCode.toDataURL(joinUrl, {
       margin: 1,
@@ -44,9 +50,10 @@ export function PairingDock({
     return () => {
       active = false;
     };
-  }, [joinUrl]);
+  }, [joinUrl, shouldRenderQrCard]);
 
   async function handleCopyUrl() {
+    if (!joinUrl) return;
     const ok = await copyTextSafely(joinUrl);
     if (ok) {
       setCopiedUrl(true);
@@ -57,17 +64,90 @@ export function PairingDock({
     }
   }
 
+  if (!isHost) {
+    if (!joinUrl) {
+    return (
+      <div className="qr-card" aria-labelledby="qr-heading">
+        <h2 id="qr-heading" className="panel-title">
+          <QrCode size={16} aria-hidden="true" />
+          Scan QR dari HP Lain
+        </h2>
+        <p className="panel-kicker" style={{ margin: '8px 0 0' }}>
+          Nyalakan Wi-Fi atau Hotspot untuk membuat QR Offline, atau gunakan Mode Online di atas.
+        </p>
+      </div>
+    );
+  }
+    return (
+      <div className="qr-client-toggle">
+        <button
+          type="button"
+          className="btn btn-subtle btn-sm"
+          onClick={() => setClientExpanded((v) => !v)}
+          aria-expanded={clientExpanded}
+        >
+          <QrCode size={14} aria-hidden="true" />
+          <span>Bagikan QR Hub</span>
+          {clientExpanded ? (
+            <ChevronUp size={14} aria-hidden="true" />
+          ) : (
+            <ChevronDown size={14} aria-hidden="true" />
+          )}
+        </button>
+
+        {shouldRenderQrCard && (
+          <div className="qr-card" style={{ marginTop: '10px' }} aria-labelledby="qr-heading">
+            <div className="qr-dock">
+              <div className="qr-frame">
+                {qrDataUrl ? (
+                  <img src={qrDataUrl} alt={`QR Code koneksi lokal untuk ${joinUrl}`} />
+                ) : (
+                  <span className="panel-kicker">Membuat QR...</span>
+                )}
+              </div>
+              <div className="qr-info">
+                <div className="panel-kicker mono qr-url-text">{joinUrl}</div>
+                <button type="button" className="btn btn-subtle btn-sm" onClick={handleCopyUrl}>
+                  {copiedUrl ? (
+                    <Check size={14} aria-hidden="true" />
+                  ) : (
+                    <Copy size={14} aria-hidden="true" />
+                  )}
+                  {copiedUrl ? 'Tersalin' : 'Salin Link'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (!joinUrl) {
+    return (
+      <div className="qr-card" aria-labelledby="qr-heading">
+        <h2 id="qr-heading" className="panel-title">
+          <QrCode size={16} aria-hidden="true" />
+          Scan QR dari HP Lain
+        </h2>
+        <p className="panel-kicker" style={{ margin: '8px 0 0' }}>
+          Nyalakan Wi-Fi atau Hotspot untuk membuat QR Offline, atau gunakan Mode Online di atas.
+        </p>
+      </div>
+    );
+  }
+
   return (
-    <div aria-labelledby="qr-heading">
+    <div className="qr-card" aria-labelledby="qr-heading">
       <div className="panel-head">
-        <div>
+        <div className="panel-head-text">
           <h2 id="qr-heading" className="panel-title">
             <QrCode size={16} aria-hidden="true" />
-            Scan QR dari HP
+            Scan QR dari HP Lain
           </h2>
-          <span className="panel-kicker">Wi-Fi / Hotspot sama</span>
+          <span className="panel-kicker">Buka di browser HP atau aplikasi</span>
         </div>
-        {isHost && (
+        {pairingPin !== undefined && (
           <button
             type="button"
             className="btn btn-sm"
@@ -89,7 +169,7 @@ export function PairingDock({
           )}
         </div>
 
-        <div style={{ minWidth: 0, flex: '1 1 auto' }}>
+        <div className="qr-info">
           {pairingPin && requirePin && (
             <div style={{ marginBottom: '6px' }}>
               <div className="panel-kicker">PIN Pairing</div>
@@ -97,12 +177,7 @@ export function PairingDock({
             </div>
           )}
 
-          <div
-            className="panel-kicker mono"
-            style={{ wordBreak: 'break-all', marginBottom: '8px', fontSize: '0.73rem' }}
-          >
-            {joinUrl}
-          </div>
+          <div className="panel-kicker mono qr-url-text">{joinUrl}</div>
 
           <button type="button" className="btn btn-subtle btn-sm" onClick={handleCopyUrl}>
             {copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}

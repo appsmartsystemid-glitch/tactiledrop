@@ -68,10 +68,10 @@ export function WaClipboardCard({
   }
 
   return (
-    <div>
-      <form onSubmit={handleSubmit}>
-        <label htmlFor="wa-text-input" className="panel-kicker" style={{ display: 'block', marginBottom: '6px' }}>
-          Kirim teks, link, atau catatan dari WA ke {targetName}
+    <div className="wa-stage">
+      <form className="composer-card" onSubmit={handleSubmit}>
+        <label htmlFor="wa-text-input" className="panel-kicker" style={{ display: 'block', marginBottom: '8px' }}>
+          Kirim teks, link, atau catatan ke {targetName}
         </label>
         <textarea
           ref={textareaRef}
@@ -105,10 +105,10 @@ export function WaClipboardCard({
           {clips.map((clip) => (
             <li key={clip.id} className="clip-card">
               <div className="clip-header">
-                <span className="file-meta">
+                <span className="file-meta clip-sender-meta">
                   <strong>{clip.senderName}</strong> • {formatTime(clip.createdAt)}
                 </span>
-                <div style={{ display: 'flex', gap: '6px' }}>
+                <div className="ledger-actions">
                   <button
                     type="button"
                     className="btn btn-subtle btn-sm"
@@ -155,7 +155,7 @@ export function WaClipboardCard({
           ))}
         </ul>
       ) : (
-        <p className="panel-kicker" style={{ margin: '14px 0 0' }}>
+        <p className="panel-kicker" style={{ margin: '14px 2px 0' }}>
           Belum ada teks yang dibagikan di sesi ini.
         </p>
       )}

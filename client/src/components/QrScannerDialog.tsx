@@ -23,7 +23,7 @@ async function decodeQrFromCanvas(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
   detector: BarcodeDetectorLike | null,
-  attemptBoth = false
+  attemptBoth = true
 ): Promise<string | null> {
   if (detector) {
     try {
@@ -106,8 +106,8 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
         setCameraState('fallback');
         setStatusMessage(
           window.isSecureContext
-            ? 'Browser ini belum mendukung streaming kamera langsung. Gunakan tombol Kamera HP di bawah untuk memotret QR.'
-            : 'Browser membatasi kamera live di halaman http:// lokal. Ketuk "Buka Kamera (Foto QR)" di bawah untuk langsung scan.'
+            ? 'Browser ini belum mendukung kamera langsung. Gunakan tombol Buka Kamera di bawah.'
+            : 'Browser membatasi kamera live di http:// lokal. Ketuk "Buka Kamera" di bawah untuk scan QR.'
         );
         return;
       }
@@ -138,7 +138,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
 
         if (cancelled) return;
         setCameraState('live');
-        setStatusMessage('Arahkan kotak ke QR Code di layar Desktop');
+        setStatusMessage('Arahkan kotak ke QR Code di layar perangkat lain');
 
         scanTimer = window.setInterval(async () => {
           if (cancelled || scanningFrame) return;
@@ -148,7 +148,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
 
           scanningFrame = true;
           try {
-            const maxDim = 720;
+            const maxDim = 960;
             const scale = Math.min(1, maxDim / Math.max(v.videoWidth, v.videoHeight));
             canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
             canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
@@ -156,7 +156,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
             if (!ctx) return;
 
             ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-            const raw = await decodeQrFromCanvas(canvas, ctx, detector, false);
+            const raw = await decodeQrFromCanvas(canvas, ctx, detector, true);
             if (!raw) return;
 
             const parsed = parseJoinQrPayload(raw);
@@ -165,7 +165,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
               onScanned(parsed);
               onClose();
             } else {
-              setErrorMessage('QR terbaca, namun bukan alamat lokal HayyanDrop yang valid.');
+              setErrorMessage('QR terbaca, namun bukan alamat/kode ruang HayyanDrop yang valid.');
             }
           } finally {
             scanningFrame = false;
@@ -176,8 +176,8 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
         setCameraState('fallback');
         const msg =
           err instanceof DOMException && err.name === 'NotAllowedError'
-            ? 'Izin kamera ditolak. Izinkan kamera atau gunakan tombol "Buka Kamera (Foto QR)" di bawah.'
-            : 'Kamera live tidak tersedia. Gunakan tombol "Buka Kamera (Foto QR)" di bawah.';
+            ? 'Izin kamera ditolak. Izinkan kamera atau gunakan tombol "Buka Kamera" di bawah.'
+            : 'Kamera live tidak tersedia. Gunakan tombol "Buka Kamera" di bawah.';
         setStatusMessage(msg);
       }
     }
@@ -199,42 +199,76 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
     setErrorMessage('');
     setStatusMessage('Membaca QR Code dari foto...');
 
-    const imgUrl = URL.createObjectURL(file);
+    let bitmap: ImageBitmap | null = null;
+    let imgUrl: string | null = null;
     try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('Gagal memuat gambar QR.'));
-        el.src = imgUrl;
-      });
+      let source: CanvasImageSource;
+      let srcWidth: number;
+      let srcHeight: number;
+
+      if (typeof createImageBitmap === 'function') {
+        try {
+          bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        } catch {
+          bitmap = await createImageBitmap(file);
+        }
+        source = bitmap;
+        srcWidth = bitmap.width;
+        srcHeight = bitmap.height;
+      } else {
+        imgUrl = URL.createObjectURL(file);
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Gagal memuat gambar QR.'));
+          el.src = imgUrl!;
+        });
+        source = img;
+        srcWidth = img.naturalWidth;
+        srcHeight = img.naturalHeight;
+      }
 
       const canvas = canvasRef.current ?? document.createElement('canvas');
       canvasRef.current = canvas;
-      const maxDim = 1200;
-      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
-      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) throw new Error('Canvas tidak tersedia.');
-
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
       const detector =
         typeof window.BarcodeDetector === 'function'
           ? new window.BarcodeDetector({ formats: ['qr_code'] })
           : null;
 
-      const raw = await decodeQrFromCanvas(canvas, ctx, detector, true);
+      // Pass 1: Full frame up to 1600px
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(srcWidth, srcHeight));
+      canvas.width = Math.max(1, Math.round(srcWidth * scale));
+      canvas.height = Math.max(1, Math.round(srcHeight * scale));
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+
+      let raw = await decodeQrFromCanvas(canvas, ctx, detector, true);
+
+      // Pass 2: Center 62% crop at high detail if QR was small inside frame
       if (!raw) {
-        setErrorMessage('QR Code tidak terdeteksi di foto. Coba dekatkan kamera dan pastikan fokus.');
+        const cropW = Math.max(1, Math.round(srcWidth * 0.62));
+        const cropH = Math.max(1, Math.round(srcHeight * 0.62));
+        const cropX = Math.round((srcWidth - cropW) / 2);
+        const cropY = Math.round((srcHeight - cropH) / 2);
+        const cropScale = Math.min(1, 1400 / Math.max(cropW, cropH));
+        canvas.width = Math.max(1, Math.round(cropW * cropScale));
+        canvas.height = Math.max(1, Math.round(cropH * cropScale));
+        ctx.drawImage(source, cropX, cropY, cropW, cropH, 0, 0, canvas.width, canvas.height);
+        raw = await decodeQrFromCanvas(canvas, ctx, detector, true);
+      }
+
+      if (!raw) {
+        setErrorMessage('QR Code tidak terdeteksi di foto. Dekatkan kamera ke QR lalu coba lagi.');
         setStatusMessage('Silakan coba foto ulang QR Code');
         return;
       }
 
       const parsed = parseJoinQrPayload(raw);
       if (!parsed) {
-        setErrorMessage('QR terbaca, namun bukan link lokal HayyanDrop yang valid.');
+        setErrorMessage('QR terbaca, namun bukan link atau kode ruang HayyanDrop yang valid.');
         return;
       }
 
@@ -244,7 +278,8 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Gagal membaca foto QR.');
     } finally {
-      URL.revokeObjectURL(imgUrl);
+      bitmap?.close?.();
+      if (imgUrl) URL.revokeObjectURL(imgUrl);
     }
   }
 
@@ -346,7 +381,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
           onClick={() => captureInputRef.current?.click()}
         >
           <Camera size={15} aria-hidden="true" />
-          Buka Kamera (Foto QR)
+          Buka Kamera
         </button>
         <button
           type="button"

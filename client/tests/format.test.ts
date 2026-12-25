@@ -15,16 +15,27 @@ test('formatSpeed appends /s suffix', () => {
   assert.equal(formatSpeed(10 * 1024 * 1024), '10.0 MB/s');
 });
 
-test('parseJoinQrPayload extracts valid local hub URL and PIN while blocking unsafe schemes', () => {
+test('parseJoinQrPayload extracts valid offline/online QR payloads while blocking unsafe schemes', () => {
   assert.deepEqual(parseJoinQrPayload('http://192.168.1.5:4747/?pin=828240'), {
+    kind: 'offline',
     hubUrl: 'http://192.168.1.5:4747',
     pin: '828240'
   });
   assert.deepEqual(parseJoinQrPayload('http://10.84.191.167:4747'), {
+    kind: 'offline',
     hubUrl: 'http://10.84.191.167:4747',
     pin: undefined
   });
+  assert.deepEqual(parseJoinQrPayload('hayyandrop://online?room=482910'), {
+    kind: 'online',
+    roomCode: '482910'
+  });
+  assert.deepEqual(parseJoinQrPayload('https://hayyandrop.app/?online=AB12CD'), {
+    kind: 'online',
+    roomCode: 'AB12CD',
+    hubUrl: 'https://hayyandrop.app'
+  });
   assert.equal(parseJoinQrPayload('javascript:alert(1)'), null);
   assert.equal(parseJoinQrPayload('https://evil.example.com/?pin=123456'), null);
-  assert.equal(parseJoinQrPayload('not a url'), null);
+  assert.equal(parseJoinQrPayload('not a valid url payload!!'), null);
 });

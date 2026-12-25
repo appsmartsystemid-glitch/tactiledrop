@@ -316,6 +316,7 @@ export async function createServer(
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('X-Frame-Options', 'DENY');
     reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('Access-Control-Allow-Private-Network', 'true');
     reply.header(
       'Content-Security-Policy',
       "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: http: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
@@ -366,6 +367,7 @@ export async function createServer(
     const lanAddresses = getLanAddresses(config.port);
     const primaryUrl = lanAddresses[0]?.url ?? `http://localhost:${config.port}`;
     const isHost = isLoopbackIp(request.ip);
+    const authorized = isAuthorizedRequest(request);
 
     return {
       protocol: 'tactiledrop/1',
@@ -374,6 +376,8 @@ export async function createServer(
       port: config.port,
       isHost,
       requirePin,
+      authorized,
+      supportsWebSocket: true,
       pairingPin: isHost ? pairingPin : undefined,
       hostToken: isHost ? signSessionToken('host-local', config.sessionSecret) : undefined,
       lanAddresses: lanAddresses.map((entry) => ({
@@ -388,8 +392,8 @@ export async function createServer(
       pendingApprovals: isHost ? store.listApprovals() : [],
       radarPeers: discovery.listPeers(),
       webPeers: store.listWebPeers(),
-      files: isAuthorizedRequest(request) ? store.listFiles(allowedDownloadRoots) : [],
-      textClips: isAuthorizedRequest(request) ? store.listTextClips() : []
+      files: authorized ? store.listFiles(allowedDownloadRoots) : [],
+      textClips: authorized ? store.listTextClips() : []
     };
   });
 

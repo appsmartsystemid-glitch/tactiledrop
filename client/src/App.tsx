@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileUp,
+  Globe,
   Laptop,
   Lock,
   MessageSquareText,
@@ -10,6 +11,7 @@ import {
   ScanLine,
   ShieldCheck,
   Sun,
+  Wifi,
   X
 } from 'lucide-react';
 import {
@@ -37,8 +39,14 @@ import {
   detectClientPlatform,
   formatBytes,
   getDefaultDeviceLabel,
+  normalizeRoomCode,
   type ParsedJoinQrPayload
 } from './lib/format';
+import {
+  generateOnlineRoomCode,
+  OnlineRoomSession,
+  type OnlinePeer
+} from './lib/onlineBridge';
 import {
   isCapacitorNative,
   scanNativePeers,
@@ -46,6 +54,7 @@ import {
   stopNativeHost
 } from './lib/nativeBridge';
 import { FolderBrowserDialog } from './components/FolderBrowserDialog';
+import { OnlinePanel } from './components/OnlinePanel';
 import { PairingDock } from './components/PairingDock';
 import { QrScannerDialog } from './components/QrScannerDialog';
 import { RadarPanel, type SelectedTarget } from './components/RadarPanel';
@@ -65,7 +74,7 @@ function getStoredColorScheme(): 'light dark' | 'light' | 'dark' {
 export function App() {
   const [baseUrl, setBaseUrl] = useState<string>(() => {
     if (isCapacitorNative()) {
-      return localStorage.getItem('tactiledrop-hub-url') || 'http://192.168.1.10:4747';
+      return localStorage.getItem('tactiledrop-hub-url') || '';
     }
     return window.location.origin;
   });
@@ -111,6 +120,41 @@ export function App() {
     getStoredColorScheme
   );
 
+  // Transfer mode: offline (Wi-Fi/LAN) vs online (Internet anywhere)
+  const [transferMode, setTransferMode] = useState<'offline' | 'online'>(() => {
+    try {
+      const urlRoom = new URLSearchParams(window.location.search).get('online');
+      if (urlRoom && /^[A-Z0-9-]{4,12}$/i.test(urlRoom.trim())) return 'online';
+      return sessionStorage.getItem('tactiledrop-mode') === 'online' ? 'online' : 'offline';
+    } catch {
+      return 'offline';
+    }
+  });
+  const [onlineRoomCode, setOnlineRoomCode] = useState<string>(() => {
+    try {
+      const urlRoom = new URLSearchParams(window.location.search).get('online');
+      if (urlRoom && /^[A-Z0-9-]{4,12}$/i.test(urlRoom.trim())) {
+        const clean = normalizeRoomCode(urlRoom);
+        sessionStorage.setItem('tactiledrop-online-room', clean);
+        return clean;
+      }
+      const saved = sessionStorage.getItem('tactiledrop-online-room');
+      if (saved && /^[A-Z0-9-]{4,12}$/i.test(saved)) return saved;
+      const fresh = generateOnlineRoomCode();
+      sessionStorage.setItem('tactiledrop-online-room', fresh);
+      return fresh;
+    } catch {
+      return generateOnlineRoomCode();
+    }
+  });
+  const [onlineStatus, setOnlineStatus] = useState<'connecting' | 'connected' | 'disconnected'>(
+    'disconnected'
+  );
+  const [onlinePeers, setOnlinePeers] = useState<OnlinePeer[]>([]);
+  const [onlineSelectedPeerId, setOnlineSelectedPeerId] = useState<string | null>(null);
+  const [onlineFiles, setOnlineFiles] = useState<SharedFileItem[]>([]);
+  const [onlineClips, setOnlineClips] = useState<TextClipItem[]>([]);
+
   // Unified tab state: workspaceTab controls right panel (Files | WA Text), mobileTab also supports 'connect'
   const [workspaceTab, setWorkspaceTab] = useState<'files' | 'text'>('files');
   const [mobileTab, setMobileTab] = useState<'files' | 'text' | 'connect'>('files');
@@ -133,7 +177,8 @@ export function App() {
       return false;
     }
   });
-  const [hubUrlInput, setHubUrlInput] = useState(baseUrl);
+  const [hubUrlInput, setHubUrlInput] = useState(baseUrl || 'http://192.168.1.10:4747');
+  const [wsReconnectTick, setWsReconnectTick] = useState(0);
   const [selectedTarget, setSelectedTarget] = useState<SelectedTarget>({
     kind: 'hub',
     id: 'hub',
@@ -146,6 +191,15 @@ export function App() {
   const approvalDialogRef = useRef<HTMLDialogElement>(null);
   const instantBrowserRef = useRef<HTMLDialogElement>(null);
   const approvalWaitersRef = useRef<Map<string, (accepted: boolean) => void>>(new Map());
+  const wsRef = useRef<WebSocket | null>(null);
+  const onlineSessionRef = useRef<OnlineRoomSession | null>(null);
+  const explicitRemoteConnectRef = useRef(false);
+  const myNameRef = useRef(myName);
+  myNameRef.current = myName;
+  const autoStartedNativeRef = useRef(false);
+  const initialSyncDoneRef = useRef(false);
+  const seenFileIdsRef = useRef<Set<string>>(new Set());
+  const seenClipIdsRef = useRef<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const isNative = useMemo(() => isCapacitorNative(), []);
@@ -172,9 +226,46 @@ export function App() {
     }
   }, [colorScheme]);
 
+  const startLocalApkReceiver = useCallback(
+    async (silent = false) => {
+      const status = await startNativeHost(myNameRef.current);
+      if (status?.running) {
+        setNativeRunning(true);
+        const localHub = `http://127.0.0.1:${status.port}`;
+        setBaseUrl(localHub);
+        setHubUrlInput(localHub);
+        setToken(null);
+        try {
+          localStorage.removeItem('tactiledrop-hub-url');
+          sessionStorage.removeItem('tactiledrop-token');
+        } catch {
+          // Ignore
+        }
+        if (!silent) {
+          notify(`Receiver HP aktif di ${status.localIp}:${status.port}`);
+        }
+        return true;
+      }
+      return false;
+    },
+    [notify]
+  );
+
   const loadHub = useCallback(async () => {
+    if (!baseUrl) {
+      if (isNative && !autoStartedNativeRef.current) {
+        autoStartedNativeRef.current = true;
+        await startLocalApkReceiver(true);
+      }
+      return;
+    }
+
     try {
-      const info = await fetchServerInfo(baseUrl, token);
+      const info = await fetchServerInfo(baseUrl, token, {
+        clientId,
+        name: myNameRef.current,
+        platform: detectClientPlatform()
+      });
       if (info.hostToken && !token) {
         setToken(info.hostToken);
         try {
@@ -183,12 +274,35 @@ export function App() {
           // Ignore
         }
       }
+
+      if (initialSyncDoneRef.current && info.supportsWebSocket === false) {
+        const newIncomingFiles = info.files.filter(
+          (f) => f.senderId !== clientId && !seenFileIdsRef.current.has(f.id)
+        );
+        if (newIncomingFiles.length > 0) {
+          notify(
+            `${newIncomingFiles[0].senderName} mengirim ${newIncomingFiles.length} file (${formatBytes(
+              newIncomingFiles.reduce((acc, f) => acc + f.size, 0)
+            )})`
+          );
+        }
+        const newIncomingClips = info.textClips.filter(
+          (c) => c.senderId !== clientId && !seenClipIdsRef.current.has(c.id)
+        );
+        if (newIncomingClips.length > 0) {
+          notify(`Teks WA baru dari ${newIncomingClips[0].senderName}`);
+        }
+      }
+      seenFileIdsRef.current = new Set(info.files.map((f) => f.id));
+      seenClipIdsRef.current = new Set(info.textClips.map((c) => c.id));
+      initialSyncDoneRef.current = true;
+
       setServerInfo(info);
       setFiles(info.files);
       setClips(info.textClips);
 
       if (info.isHost) {
-        setMyName(info.deviceName);
+        if (!isNative) setMyName(info.deviceName);
         if (info.downloadDir) {
           setApprovalDir((prev) => prev || info.downloadDir || '');
         }
@@ -201,14 +315,23 @@ export function App() {
         );
       }
 
-      if (!info.isHost && info.requirePin && !token) {
+      const needsAuth = !info.isHost && info.requirePin && (info.authorized === false || !token);
+      if (needsAuth) {
+        if (token) {
+          setToken(null);
+          try {
+            sessionStorage.removeItem('tactiledrop-token');
+          } catch {
+            // Ignore
+          }
+        }
         const urlPin = new URLSearchParams(window.location.search).get('pin');
         if (urlPin) {
           try {
             const verified = await verifyPairingPin(
               baseUrl,
               urlPin,
-              myName,
+              myNameRef.current,
               detectClientPlatform()
             );
             setToken(verified.token);
@@ -226,6 +349,15 @@ export function App() {
       }
     } catch (err) {
       if (isNative) {
+        if (explicitRemoteConnectRef.current) {
+          explicitRemoteConnectRef.current = false;
+          notify(`Gagal terhubung ke ${baseUrl}. Pastikan satu Wi-Fi/Hotspot atau gunakan Mode Online.`);
+        }
+        if (!autoStartedNativeRef.current && !baseUrl.includes('127.0.0.1')) {
+          autoStartedNativeRef.current = true;
+          const started = await startLocalApkReceiver(true);
+          if (started) return;
+        }
         const peers = await scanNativePeers();
         if (peers.length > 0) {
           setServerInfo((prev) =>
@@ -234,7 +366,7 @@ export function App() {
               : {
                   protocol: 'tactiledrop/1',
                   deviceId: clientId,
-                  deviceName: myName,
+                  deviceName: myNameRef.current,
                   port: 4747,
                   isHost: false,
                   requirePin: false,
@@ -252,7 +384,7 @@ export function App() {
         notify(err instanceof Error ? err.message : 'Gagal terhubung ke server lokal.');
       }
     }
-  }, [baseUrl, clientId, isNative, myName, notify, token]);
+  }, [baseUrl, clientId, isNative, notify, startLocalApkReceiver, token]);
 
   useEffect(() => {
     loadHub();
@@ -270,26 +402,46 @@ export function App() {
   }, [activeApproval, serverInfo?.downloadDir, serverInfo?.isHost]);
 
   useEffect(() => {
-    if (!serverInfo) return;
+    if (!serverInfo || !baseUrl) return;
+    if (serverInfo.supportsWebSocket === false) {
+      setWsConnected(false);
+      return;
+    }
     if (!serverInfo.isHost && serverInfo.requirePin && !token) return;
 
+    let disposed = false;
+    let reconnectTimer: number | null = null;
     const wsProtocol = baseUrl.startsWith('https') ? 'wss' : 'ws';
     const hostPart = baseUrl.replace(/^https?:\/\//, '');
     const params = new URLSearchParams({
       clientId,
-      name: myName,
+      name: myNameRef.current,
       platform: detectClientPlatform()
     });
     if (token) params.set('token', token);
 
     const ws = new WebSocket(`${wsProtocol}://${hostPart}/ws?${params.toString()}`);
+    wsRef.current = ws;
 
     ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
+    ws.onclose = () => {
+      if (wsRef.current === ws) wsRef.current = null;
+      setWsConnected(false);
+      if (!disposed) {
+        reconnectTimer = window.setTimeout(() => {
+          setWsReconnectTick((t) => t + 1);
+        }, 2000);
+      }
+    };
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data) as { event: string; payload: any };
         if (msg.event === 'state_sync') {
+          const nextFiles = (msg.payload.files ?? []) as SharedFileItem[];
+          const nextClips = (msg.payload.textClips ?? []) as TextClipItem[];
+          seenFileIdsRef.current = new Set(nextFiles.map((f) => f.id));
+          seenClipIdsRef.current = new Set(nextClips.map((c) => c.id));
+          initialSyncDoneRef.current = true;
           setServerInfo((prev) =>
             prev
               ? {
@@ -299,8 +451,8 @@ export function App() {
                 }
               : prev
           );
-          setFiles(msg.payload.files ?? []);
-          setClips(msg.payload.textClips ?? []);
+          setFiles(nextFiles);
+          setClips(nextClips);
         } else if (msg.event === 'files_added') {
           const added = (msg.payload.files ?? []) as SharedFileItem[];
           if (added.length > 0 && added[0].senderId !== clientId) {
@@ -347,9 +499,122 @@ export function App() {
     };
 
     return () => {
+      disposed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (wsRef.current === ws) wsRef.current = null;
       ws.close();
     };
-  }, [baseUrl, clientId, myName, notify, serverInfo?.isHost, serverInfo?.requirePin, token]);
+  }, [
+    baseUrl,
+    clientId,
+    notify,
+    serverInfo?.isHost,
+    serverInfo?.requirePin,
+    serverInfo?.supportsWebSocket,
+    token,
+    wsReconnectTick
+  ]);
+
+  // Keep state synced over HTTP polling when WebSocket is unavailable (Android APK server or reconnect gap)
+  useEffect(() => {
+    if (!baseUrl) return;
+    if (wsConnected) return;
+    if (serverInfo && !serverInfo.isHost && serverInfo.requirePin && !token) return;
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadHub();
+      }
+    }, 2400);
+
+    return () => window.clearInterval(timer);
+  }, [baseUrl, loadHub, serverInfo, token, wsConnected]);
+
+  // Refresh immediately when returning from Android gallery/file picker or WhatsApp
+  useEffect(() => {
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        void loadHub();
+        if (!wsConnected && serverInfo?.supportsWebSocket !== false) {
+          setWsReconnectTick((t) => t + 1);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleResume);
+    return () => {
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
+  }, [loadHub, serverInfo?.supportsWebSocket, wsConnected]);
+
+  // Periodic native radar peer scan on APK
+  useEffect(() => {
+    if (!isNative) return;
+    const timer = window.setInterval(async () => {
+      const peers = await scanNativePeers();
+      if (peers.length > 0) {
+        setServerInfo((prev) => (prev ? { ...prev, radarPeers: peers } : prev));
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [isNative]);
+
+  // Online Mode (Internet P2P + WSS signaling) lifecycle
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('tactiledrop-mode', transferMode);
+    } catch {
+      // Ignore
+    }
+    if (transferMode !== 'online') {
+      onlineSessionRef.current?.destroy();
+      onlineSessionRef.current = null;
+      setOnlineStatus('disconnected');
+      setOnlinePeers([]);
+      return;
+    }
+
+    try {
+      sessionStorage.setItem('tactiledrop-online-room', onlineRoomCode);
+    } catch {
+      // Ignore
+    }
+
+    const session = new OnlineRoomSession(
+      onlineRoomCode,
+      clientId,
+      myNameRef.current,
+      detectClientPlatform(),
+      {
+        onStatusChange: setOnlineStatus,
+        onPeersChange: (nextPeers) => {
+          setOnlinePeers(nextPeers);
+          setOnlineSelectedPeerId((prev) =>
+            prev && !nextPeers.some((p) => p.id === prev) ? null : prev
+          );
+        },
+        onFileReceived: (file) => {
+          setOnlineFiles((prev) => [file, ...prev]);
+          notify(`${file.senderName} mengirim ${file.name} (${formatBytes(file.size)})`);
+        },
+        onTextReceived: (clip) => {
+          setOnlineClips((prev) => [clip, ...prev]);
+          notify(`Teks WA baru dari ${clip.senderName}`);
+        },
+        onNotify: notify
+      }
+    );
+    onlineSessionRef.current = session;
+    session.start();
+
+    return () => {
+      session.destroy();
+      if (onlineSessionRef.current === session) {
+        onlineSessionRef.current = null;
+      }
+    };
+  }, [clientId, notify, onlineRoomCode, transferMode]);
 
   function selectTab(next: 'files' | 'text' | 'connect') {
     setMobileTab(next);
@@ -403,6 +668,31 @@ export function App() {
   }
 
   async function handleUploadFiles(picked: File[]) {
+    if (transferMode === 'online') {
+      const session = onlineSessionRef.current;
+      if (!session) {
+        notify('Sesi Mode Online belum siap.');
+        return;
+      }
+      setUploading(true);
+      setUploadProgress({ loaded: 0, total: 100, percent: 0, speedBps: 0 });
+      try {
+        const sentItems = await session.sendFiles(
+          picked,
+          onlineSelectedPeerId ?? undefined,
+          setUploadProgress
+        );
+        setOnlineFiles((prev) => [...sentItems.reverse(), ...prev]);
+        notify(`${picked.length} file berhasil dikirim.`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Gagal mengirim file di Mode Online.');
+      } finally {
+        setUploading(false);
+        setUploadProgress(null);
+      }
+      return;
+    }
+
     const targetUrl =
       selectedTarget.kind === 'native-peer' && selectedTarget.url
         ? selectedTarget.url
@@ -460,6 +750,25 @@ export function App() {
   }
 
   async function handleSendText(text: string) {
+    if (transferMode === 'online') {
+      const session = onlineSessionRef.current;
+      if (!session) {
+        notify('Sesi Mode Online belum siap.');
+        return;
+      }
+      setSendingText(true);
+      try {
+        const clip = await session.sendText(text, onlineSelectedPeerId ?? undefined);
+        setOnlineClips((prev) => [clip, ...prev]);
+        notify('Teks WA terkirim.');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Gagal mengirim teks.');
+      } finally {
+        setSendingText(false);
+      }
+      return;
+    }
+
     setSendingText(true);
     try {
       if (selectedTarget.kind === 'native-peer' && selectedTarget.url) {
@@ -499,6 +808,10 @@ export function App() {
   }
 
   async function handleDeleteFile(id: string) {
+    if (transferMode === 'online') {
+      setOnlineFiles((prev) => prev.filter((f) => f.id !== id));
+      return;
+    }
     try {
       await deleteTransferItem(baseUrl, token, 'file', id);
       setFiles((prev) => prev.filter((f) => f.id !== id));
@@ -508,6 +821,10 @@ export function App() {
   }
 
   async function handleDeleteClip(id: string) {
+    if (transferMode === 'online') {
+      setOnlineClips((prev) => prev.filter((c) => c.id !== id));
+      return;
+    }
     try {
       await deleteTransferItem(baseUrl, token, 'text', id);
       setClips((prev) => prev.filter((c) => c.id !== id));
@@ -632,13 +949,8 @@ export function App() {
       notify('Receiver offline HP dimatikan.');
       return;
     }
-    const status = await startNativeHost(myName);
-    if (status?.running) {
-      setNativeRunning(true);
-      const localHub = `http://127.0.0.1:${status.port}`;
-      setBaseUrl(localHub);
-      notify(`Receiver HP aktif di ${status.localIp}:${status.port}`);
-    } else {
+    const ok = await startLocalApkReceiver(false);
+    if (!ok) {
       notify('Plugin native hanya berjalan di Android APK.');
     }
   }
@@ -669,16 +981,41 @@ export function App() {
 
   function handleConnectSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'rename', name: myName }));
+    }
+    onlineSessionRef.current?.updateName(myName);
     const trimmed = hubUrlInput.trim().replace(/\/+$/, '');
-    if (!/^https?:\/\/.+/.test(trimmed)) return;
-    setBaseUrl(trimmed);
-    setToken(null);
-    localStorage.setItem('tactiledrop-hub-url', trimmed);
+    if (trimmed && /^https?:\/\/.+/.test(trimmed) && trimmed !== baseUrl) {
+      explicitRemoteConnectRef.current = true;
+      setTransferMode('offline');
+      setBaseUrl(trimmed);
+      setToken(null);
+      try {
+        localStorage.setItem('tactiledrop-hub-url', trimmed);
+        sessionStorage.removeItem('tactiledrop-token');
+      } catch {
+        // Ignore
+      }
+      notify(`Menghubungkan ke ${trimmed}`);
+    } else {
+      notify('Identitas perangkat diperbarui.');
+    }
     connectDialogRef.current?.close();
-    notify(`Menghubungkan ke ${trimmed}`);
   }
 
   async function handleQrScanned(payload: ParsedJoinQrPayload) {
+    if (payload.kind === 'online') {
+      setTransferMode('online');
+      setOnlineRoomCode(payload.roomCode);
+      setOnlineSelectedPeerId(null);
+      selectTab('files');
+      notify(`Bergabung ke Ruang Online ${payload.roomCode}`);
+      return;
+    }
+
+    setTransferMode('offline');
+    explicitRemoteConnectRef.current = true;
     setBaseUrl(payload.hubUrl);
     setHubUrlInput(payload.hubUrl);
     try {
@@ -719,7 +1056,23 @@ export function App() {
     notify(`Menghubungkan ke ${payload.hubUrl}`);
   }
 
-  const peerCount = (serverInfo?.radarPeers.length ?? 0) + (serverInfo?.webPeers.length ?? 0);
+  const peerCount =
+    transferMode === 'online'
+      ? onlinePeers.length
+      : (serverInfo?.radarPeers.length ?? 0) +
+        (serverInfo?.webPeers.filter((p) => p.id !== clientId).length ?? 0);
+  const connectionReady =
+    transferMode === 'online'
+      ? onlineStatus === 'connected'
+      : wsConnected || Boolean(serverInfo && serverInfo.supportsWebSocket === false);
+  const activeFiles = transferMode === 'online' ? onlineFiles : files;
+  const activeClips = transferMode === 'online' ? onlineClips : clips;
+  const activeTargetName =
+    transferMode === 'online'
+      ? onlineSelectedPeerId
+        ? onlinePeers.find((p) => p.id === onlineSelectedPeerId)?.name ?? 'Perangkat Online'
+        : `Ruang ${onlineRoomCode}`
+      : selectedTarget.name;
 
   return (
     <div className="app-shell">
@@ -730,9 +1083,9 @@ export function App() {
           </div>
           <div className="brand-title-row">
             <h1 className="brand-title">HayyanDrop</h1>
-            <span className={`status-pill ${wsConnected ? 'live' : ''}`}>
+            <span className={`status-pill ${connectionReady ? 'live' : ''}`}>
               <span className="status-dot" aria-hidden="true" />
-              {wsConnected
+              {connectionReady
                 ? peerCount > 0
                   ? `${peerCount} terhubung`
                   : 'Siap'
@@ -742,7 +1095,7 @@ export function App() {
         </div>
 
         <div className="topbar-controls">
-          {(!serverInfo?.isHost || isNative) && (
+          {(!serverInfo?.isHost || isNative || transferMode === 'online') && (
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -757,7 +1110,10 @@ export function App() {
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => connectDialogRef.current?.showModal()}
+            onClick={() => {
+              setHubUrlInput(baseUrl);
+              connectDialogRef.current?.showModal();
+            }}
             aria-label="Ubah nama perangkat atau alamat hub"
           >
             <Laptop size={14} aria-hidden="true" />
@@ -793,16 +1149,38 @@ export function App() {
         </div>
       </header>
 
-      {/* Reassuring local-network notice for non-localhost mobile/client browsers */}
-      {serverInfo && !serverInfo.isHost && !isNative && !lanNoticeDismissed && (
-        <div className="lan-trust-banner" role="note" aria-label="Informasi keamanan koneksi lokal">
-          <div className="lan-trust-icon" aria-hidden="true">
-            <ShieldCheck size={16} />
-          </div>
+      {/* Transfer Mode Switcher */}
+      <div className="mode-switcher-row">
+        <div className="segmented-bar mode-segmented" role="tablist" aria-label="Mode transfer">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={transferMode === 'offline'}
+            className="seg-btn"
+            onClick={() => setTransferMode('offline')}
+          >
+            <Wifi size={14} aria-hidden="true" />
+            <span>Offline</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={transferMode === 'online'}
+            className="seg-btn"
+            onClick={() => setTransferMode('online')}
+          >
+            <Globe size={14} aria-hidden="true" />
+            <span>Online</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Compact inline local-network notice for non-localhost mobile browsers */}
+      {transferMode === 'offline' && serverInfo && !serverInfo.isHost && !isNative && !lanNoticeDismissed && (
+        <div className="lan-notice-strip" role="note" aria-label="Informasi keamanan koneksi lokal">
+          <ShieldCheck size={14} className="lan-trust-icon" aria-hidden="true" />
           <p className="lan-trust-text">
-            <strong>Jalur Lokal Offline</strong> — File dikirim langsung lewat Wi-Fi/Hotspot tanpa
-            lewat internet. Label <em>“Tidak aman”</em> dari browser muncul normal untuk alamat IP
-            lokal (<code>http://</code>).
+            <strong>Jalur Lokal Offline</strong> — Transfer langsung via Wi-Fi/Hotspot tanpa internet.
           </p>
           <button
             type="button"
@@ -833,7 +1211,7 @@ export function App() {
         >
           <FileUp size={15} aria-hidden="true" />
           <span>File</span>
-          {files.length > 0 && <span className="seg-count mono">{files.length}</span>}
+          {activeFiles.length > 0 && <span className="seg-count mono">{activeFiles.length}</span>}
         </button>
         <button
           type="button"
@@ -844,7 +1222,7 @@ export function App() {
         >
           <MessageSquareText size={15} aria-hidden="true" />
           <span>Teks WA</span>
-          {clips.length > 0 && <span className="seg-count mono">{clips.length}</span>}
+          {activeClips.length > 0 && <span className="seg-count mono">{activeClips.length}</span>}
         </button>
         <button
           type="button"
@@ -859,63 +1237,87 @@ export function App() {
       </div>
 
       <main className="studio-grid">
-        {/* Left Column: Unified Connection & QR Panel */}
+        {/* Left Column: Connection & QR */}
         <section
-          className={`panel ${mobileTab !== 'connect' ? 'hide-on-mobile-inactive' : ''}`}
+          className={`studio-col ${mobileTab !== 'connect' ? 'hide-on-mobile-inactive' : ''}`}
           aria-label="Koneksi dan perangkat"
         >
-          <RadarPanel
-            hostName={serverInfo?.deviceName ?? 'HayyanDrop Hub'}
-            isHost={Boolean(serverInfo?.isHost)}
-            isNativeApp={isNative}
-            nativeRunning={nativeRunning}
-            radarPeers={serverInfo?.radarPeers ?? []}
-            webPeers={serverInfo?.webPeers ?? []}
-            selectedTarget={selectedTarget}
-            onSelectTarget={(target) => {
-              if (
-                isNative &&
-                !nativeRunning &&
-                target.kind === 'native-peer' &&
-                target.url &&
-                target.url !== baseUrl
-              ) {
-                setBaseUrl(target.url);
-                setHubUrlInput(target.url);
-                setToken(null);
-                try {
-                  localStorage.setItem('tactiledrop-hub-url', target.url);
-                } catch {
-                  // Ignore
-                }
+          {transferMode === 'online' ? (
+            <OnlinePanel
+              roomCode={onlineRoomCode}
+              status={onlineStatus}
+              peers={onlinePeers}
+              selectedPeerId={onlineSelectedPeerId}
+              onSelectPeer={(peerId) => {
+                setOnlineSelectedPeerId(peerId);
                 selectTab('files');
-                notify(`Menghubungkan ke ${target.name}...`);
-                return;
-              }
-              setSelectedTarget(target);
-              selectTab('files');
-            }}
-            onRefresh={loadHub}
-            onToggleNativeHost={handleToggleNativeHost}
-            onOpenConnectDialog={() => connectDialogRef.current?.showModal()}
-            onOpenQrScanner={() => setScannerOpen(true)}
-          />
+              }}
+              onJoinRoom={(code) => {
+                setOnlineRoomCode(code);
+                setOnlineSelectedPeerId(null);
+                notify(`Bergabung ke Ruang Online ${code}`);
+              }}
+              onCreateNewRoom={() => {
+                const next = generateOnlineRoomCode();
+                setOnlineRoomCode(next);
+                setOnlineSelectedPeerId(null);
+                notify(`Ruang Online baru: ${next}`);
+              }}
+              onNotify={notify}
+            />
+          ) : (
+            <>
+              <RadarPanel
+                hostName={serverInfo?.deviceName ?? 'HayyanDrop Hub'}
+                currentClientId={clientId}
+                isHost={Boolean(serverInfo?.isHost)}
+                isNativeApp={isNative}
+                nativeRunning={nativeRunning}
+                radarPeers={serverInfo?.radarPeers ?? []}
+                webPeers={serverInfo?.webPeers ?? []}
+                selectedTarget={selectedTarget}
+                onSelectTarget={(target) => {
+                  if (
+                    isNative &&
+                    !nativeRunning &&
+                    target.kind === 'native-peer' &&
+                    target.url &&
+                    target.url !== baseUrl
+                  ) {
+                    setBaseUrl(target.url);
+                    setHubUrlInput(target.url);
+                    setToken(null);
+                    try {
+                      localStorage.setItem('tactiledrop-hub-url', target.url);
+                    } catch {
+                      // Ignore
+                    }
+                    selectTab('files');
+                    notify(`Menghubungkan ke ${target.name}...`);
+                    return;
+                  }
+                  setSelectedTarget(target);
+                  selectTab('files');
+                }}
+                onRefresh={loadHub}
+                onToggleNativeHost={handleToggleNativeHost}
+              />
 
-          <hr className="section-divider" />
-
-          <PairingDock
-            lanAddresses={serverInfo?.lanAddresses ?? []}
-            pairingPin={serverInfo?.pairingPin}
-            requirePin={Boolean(serverInfo?.requirePin)}
-            isHost={Boolean(serverInfo?.isHost)}
-            onTogglePinLock={handleTogglePinLock}
-            onNotify={notify}
-          />
+              <PairingDock
+                lanAddresses={serverInfo?.lanAddresses ?? []}
+                pairingPin={serverInfo?.pairingPin}
+                requirePin={Boolean(serverInfo?.requirePin)}
+                isHost={Boolean(serverInfo?.isHost)}
+                onTogglePinLock={handleTogglePinLock}
+                onNotify={notify}
+              />
+            </>
+          )}
         </section>
 
-        {/* Right Column: Clean Segmented Workspace (File & Media | Teks WA) */}
+        {/* Right Column: Segmented Workspace (File & Media | Teks WA) */}
         <section
-          className={`panel ${mobileTab === 'connect' ? 'hide-on-mobile-inactive' : ''}`}
+          className={`studio-col ${mobileTab === 'connect' ? 'hide-on-mobile-inactive' : ''}`}
           aria-label="Area transfer file dan teks WA"
         >
           <div className="desktop-tabs-head">
@@ -929,7 +1331,7 @@ export function App() {
               >
                 <FileUp size={15} aria-hidden="true" />
                 <span>File & Media</span>
-                {files.length > 0 && <span className="seg-count mono">{files.length}</span>}
+                {activeFiles.length > 0 && <span className="seg-count mono">{activeFiles.length}</span>}
               </button>
               <button
                 type="button"
@@ -940,26 +1342,26 @@ export function App() {
               >
                 <MessageSquareText size={15} aria-hidden="true" />
                 <span>Teks WA</span>
-                {clips.length > 0 && <span className="seg-count mono">{clips.length}</span>}
+                {activeClips.length > 0 && <span className="seg-count mono">{activeClips.length}</span>}
               </button>
             </div>
 
             <span className="panel-kicker">
-              Tujuan: <strong>{selectedTarget.name}</strong>
+              Tujuan: <strong>{activeTargetName}</strong>
             </span>
           </div>
 
           {workspaceTab === 'files' ? (
             <TransferStage
-              files={files}
-              targetName={selectedTarget.name}
+              files={activeFiles}
+              targetName={activeTargetName}
               uploadProgress={uploadProgress}
               uploading={uploading}
               baseUrl={baseUrl}
               token={token}
-              isHost={Boolean(serverInfo?.isHost)}
-              downloadDir={serverInfo?.downloadDir}
-              askBeforeReceive={serverInfo?.askBeforeReceive}
+              isHost={transferMode === 'offline' && Boolean(serverInfo?.isHost)}
+              downloadDir={transferMode === 'offline' ? serverInfo?.downloadDir : undefined}
+              askBeforeReceive={transferMode === 'offline' ? serverInfo?.askBeforeReceive : false}
               waitingApproval={waitingApproval}
               onToggleAskBeforeReceive={handleToggleAskBeforeReceive}
               onPickFolder={handlePickFolder}
@@ -971,13 +1373,14 @@ export function App() {
               onOpenFolderExplorer={handleOpenFolderExplorer}
               onUploadFiles={handleUploadFiles}
               onDeleteFile={handleDeleteFile}
+              onNotify={notify}
               fileInputRef={fileInputRef}
               mediaInputRef={mediaInputRef}
             />
           ) : (
             <WaClipboardCard
-              clips={clips}
-              targetName={selectedTarget.name}
+              clips={activeClips}
+              targetName={activeTargetName}
               sending={sendingText}
               onSendText={handleSendText}
               onDeleteClip={handleDeleteClip}

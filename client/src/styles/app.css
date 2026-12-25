@@ -8,11 +8,13 @@ html,
 body {
   margin: 0;
   padding: 0;
-  min-height: 100%;
+  width: 100%;
+  min-block-size: 100dvh;
   background: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-sans);
   line-height: 1.5;
+  overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -22,6 +24,13 @@ textarea,
 select {
   font: inherit;
   color: inherit;
+  max-width: 100%;
+}
+
+img,
+video,
+svg {
+  max-inline-size: 100%;
 }
 
 :where(a:any-link, button, input, textarea, select):focus-visible {
@@ -48,25 +57,58 @@ select {
 
 /* Shell */
 .app-shell {
-  max-width: 1160px;
+  width: 100%;
+  max-width: 1120px;
   margin: 0 auto;
-  padding: 18px 20px 40px;
+  padding-block: max(18px, env(safe-area-inset-top, 0px)) max(40px, env(safe-area-inset-bottom, 0px));
+  padding-inline: max(20px, env(safe-area-inset-left, 0px)) max(20px, env(safe-area-inset-right, 0px));
 }
 
-/* Minimal Topbar */
+/* Topbar */
 .topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 18px;
-  padding: 4px 2px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+
+.mode-switcher-row {
+  display: flex;
+  align-items: center;
+  margin-bottom: 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mode-segmented {
+  width: 100%;
+  max-width: 420px;
+}
+
+.mode-segmented .seg-btn {
+  flex: 1 1 0;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.online-join-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  min-width: 0;
 }
 
 .brand-lockup {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -97,6 +139,7 @@ select {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .brand-title {
@@ -109,12 +152,14 @@ select {
 .topbar-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  flex: none;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .device-chip-name {
-  max-width: 150px;
+  max-width: min(140px, 32dvw);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -131,6 +176,7 @@ select {
   font-size: 0.74rem;
   font-weight: 600;
   color: var(--ink-secondary);
+  white-space: nowrap;
 }
 
 .status-pill.live {
@@ -144,41 +190,31 @@ select {
   height: 7px;
   border-radius: 999px;
   background: currentColor;
+  flex: none;
 }
 
-/* Reassuring Offline LAN Trust Banner (Client Browsers) */
-.lan-trust-banner {
+/* Compact Inline Offline LAN Notice (not a heavy card) */
+.lan-notice-strip {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin-bottom: 14px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--pine-soft);
-  border: 1px solid color-mix(in oklab, var(--pine) 28%, transparent);
-  color: var(--ink-primary);
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 4px 2px;
+  color: var(--ink-secondary);
+  min-width: 0;
 }
 
 .lan-trust-icon {
   color: var(--pine);
-  margin-top: 2px;
   flex: none;
-  display: grid;
-  place-items: center;
 }
 
 .lan-trust-text {
   margin: 0;
-  font-size: 0.78rem;
-  line-height: 1.45;
-  color: var(--ink-primary);
+  font-size: 0.76rem;
+  line-height: 1.4;
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.lan-trust-text code {
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
 }
 
 .lan-trust-close {
@@ -194,43 +230,51 @@ select {
 }
 
 .lan-trust-close:hover {
-  background: color-mix(in oklab, var(--pine) 14%, transparent);
+  background: var(--bg-inset);
   color: var(--ink-primary);
 }
 
-/* Studio Two-Column Layout (Balanced 50/50 split on Desktop) */
+/* Two-Column Flat Workspace (No Outer Panel Card Chrome -> No Cards Inside Cards) */
 .studio-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 20px;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  gap: 24px;
   align-items: start;
 }
 
-.panel {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-stone);
-  border-radius: var(--radius-lg);
-  padding: 18px;
-  box-shadow: var(--shadow-card);
-}
-
-.section-divider {
-  border: 0;
-  border-top: 1px solid var(--border-stone);
-  margin: 16px 0;
+.studio-col {
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
 }
 
 .panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+
+.panel-head-text {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.panel-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }
 
 .panel-title {
   margin: 0;
-  font-size: 0.9rem;
+  font-size: 0.92rem;
   font-weight: 700;
   letter-spacing: -0.01em;
   display: flex;
@@ -241,6 +285,7 @@ select {
 .panel-kicker {
   font-size: 0.76rem;
   color: var(--ink-secondary);
+  overflow-wrap: break-word;
 }
 
 /* Buttons */
@@ -291,14 +336,14 @@ select {
 }
 
 .btn-sm {
-  min-block-size: 32px;
-  padding: 4px 10px;
+  min-block-size: 34px;
+  padding: 5px 10px;
   font-size: 0.78rem;
 }
 
 .btn-icon {
-  min-inline-size: 34px;
-  min-block-size: 34px;
+  min-inline-size: 36px;
+  min-block-size: 36px;
   padding: 6px;
 }
 
@@ -316,6 +361,8 @@ select {
   background: var(--bg-inset);
   border: 1px solid var(--border-stone);
   gap: 4px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .seg-btn {
@@ -323,7 +370,7 @@ select {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-block-size: 34px;
+  min-block-size: 36px;
   padding: 6px 14px;
   border-radius: 8px;
   border: 0;
@@ -332,6 +379,7 @@ select {
   font-size: 0.84rem;
   font-weight: 600;
   cursor: pointer;
+  min-width: 0;
   transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
@@ -342,7 +390,7 @@ select {
 }
 
 .seg-count {
-  font-size: 0.72rem;
+  font-size: 0.71rem;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--bg-inset);
@@ -364,18 +412,18 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 16px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
-/* Compact Peer List */
+/* Peer List (Single-Level Cards) */
 .peer-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
 .peer-item {
@@ -384,12 +432,14 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 9px 11px;
+  padding: 11px 13px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-stone);
   background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
   text-align: left;
   cursor: pointer;
+  min-width: 0;
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
@@ -405,14 +455,20 @@ select {
 .peer-meta {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.peer-text {
+  flex: 1 1 0;
   min-width: 0;
 }
 
 .peer-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
   background: var(--bg-inset);
   display: grid;
   place-items: center;
@@ -421,7 +477,7 @@ select {
 
 .peer-name {
   font-weight: 600;
-  font-size: 0.84rem;
+  font-size: 0.86rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -430,24 +486,41 @@ select {
 .peer-sub {
   font-size: 0.72rem;
   color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* QR Pairing */
+/* QR Pairing Card (Single-Level Card, Only Rendered When Needed) */
+.qr-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-stone);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.qr-client-toggle {
+  min-width: 0;
+}
+
 .qr-dock {
   display: flex;
   flex-wrap: wrap;
-  gap: 18px;
+  gap: 16px;
   align-items: center;
+  min-width: 0;
 }
 
 .qr-frame {
-  width: clamp(180px, 19vw, 220px);
-  height: clamp(180px, 19vw, 220px);
-  padding: 10px;
+  width: clamp(150px, 18vw, 200px);
+  height: clamp(150px, 18vw, 200px);
+  padding: 8px;
   border-radius: var(--radius-md);
   background: #FAF9F6;
   border: 1px solid var(--border-stone);
-  box-shadow: var(--shadow-card);
   display: grid;
   place-items: center;
   flex: none;
@@ -459,8 +532,19 @@ select {
   display: block;
 }
 
+.qr-info {
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.qr-url-text {
+  overflow-wrap: anywhere;
+  margin-bottom: 8px;
+  font-size: 0.74rem;
+}
+
 .pin-digits {
-  font-size: 1.45rem;
+  font-size: 1.4rem;
   font-weight: 700;
   letter-spacing: 0.14em;
   color: var(--accent-primary);
@@ -468,27 +552,43 @@ select {
 
 .lan-select {
   width: 100%;
-  padding: 6px 9px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-stone);
   background: var(--bg-inset);
   font-size: 0.78rem;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
-/* Dropzone & File Transfer Stage */
+/* Primary Action Card: Dropzone & Composer */
+.transfer-stage,
+.wa-stage {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .dropzone {
+  background: var(--bg-surface);
   border: 1.5px dashed var(--border-strong);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   padding: 28px 18px;
   text-align: center;
-  background: var(--bg-inset);
+  box-shadow: var(--shadow-card);
   transition: border-color 150ms ease, background-color 150ms ease;
 }
 
 .dropzone.dragging {
   border-color: var(--accent-primary);
   background: var(--accent-soft);
+}
+
+.dropzone-title {
+  font-weight: 700;
+  font-size: 0.98rem;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
 }
 
 .dropzone-actions {
@@ -506,10 +606,11 @@ select {
   justify-content: space-between;
   gap: 10px;
   margin-top: 12px;
-  padding: 10px 12px;
+  padding: 11px 13px;
   border-radius: var(--radius-md);
-  background: var(--bg-inset);
+  background: var(--bg-surface);
   border: 1px solid var(--border-stone);
+  min-width: 0;
 }
 
 .folder-path-wrap {
@@ -554,6 +655,7 @@ select {
   font-size: 0.8rem;
   font-weight: 600;
   margin-bottom: 7px;
+  flex-wrap: wrap;
 }
 
 progress.tactile-progress {
@@ -583,12 +685,21 @@ progress.tactile-progress::-moz-progress-bar {
   transition: inline-size 0.25s ease;
 }
 
-/* WA Copy-Paste Quick Text */
+/* WA Composer Card (Single-Level Card) */
+.composer-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-stone);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+}
+
 .wa-textarea {
   width: 100%;
   min-height: 112px;
   resize: vertical;
-  padding: 12px;
+  padding: 11px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-stone);
   background: var(--bg-inset);
@@ -604,10 +715,16 @@ progress.tactile-progress::-moz-progress-bar {
   margin-top: 10px;
 }
 
+/* Lists & Single-Level Items (No Nested Boxes Inside Cards) */
+.ledger-section {
+  margin-top: 18px;
+  min-width: 0;
+}
+
 .clip-list,
 .ledger-list {
   list-style: none;
-  margin: 14px 0 0;
+  margin: 12px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -616,10 +733,13 @@ progress.tactile-progress::-moz-progress-bar {
 
 .clip-card,
 .ledger-item {
-  padding: 11px 13px;
+  padding: 12px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-stone);
   background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .clip-header,
@@ -628,23 +748,34 @@ progress.tactile-progress::-moz-progress-bar {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
+}
+
+.clip-sender-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .clip-body {
-  margin: 8px 0 0;
+  margin: 10px 0 0;
+  padding: 0;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
-  font-size: 0.88rem;
-  background: var(--bg-inset);
-  padding: 9px 11px;
-  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--ink-primary);
+  max-width: 100%;
 }
 
 .link-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 10px;
+  min-width: 0;
 }
 
 .link-chip {
@@ -668,18 +799,23 @@ progress.tactile-progress::-moz-progress-bar {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: 1 1 0;
   min-width: 0;
 }
 
 .file-badge {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 9px;
   background: var(--bg-inset);
-  border: 1px solid var(--border-stone);
   display: grid;
   place-items: center;
   flex: none;
+}
+
+.file-text-col {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .file-title {
@@ -693,6 +829,7 @@ progress.tactile-progress::-moz-progress-bar {
 .file-meta {
   font-size: 0.74rem;
   color: var(--ink-secondary);
+  overflow-wrap: anywhere;
 }
 
 .ledger-actions {
@@ -709,13 +846,15 @@ dialog.tactile-dialog {
   background: var(--bg-surface);
   color: var(--ink-primary);
   padding: 20px;
-  max-width: min(440px, calc(100vw - 28px));
+  max-width: min(440px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
   width: 100%;
   box-shadow: var(--shadow-float);
 }
 
 dialog.tactile-dialog.tactile-dialog-wide {
-  max-width: min(560px, calc(100vw - 24px));
+  max-width: min(560px, calc(100% - 24px));
 }
 
 dialog.tactile-dialog:modal {
@@ -837,13 +976,13 @@ dialog.tactile-dialog::backdrop {
 /* Toast Region */
 .toast-region {
   position: fixed;
-  inset-block-end: 20px;
-  inset-inline-end: 20px;
+  inset-block-end: max(18px, env(safe-area-inset-bottom, 0px));
+  inset-inline-end: max(18px, env(safe-area-inset-right, 0px));
   z-index: 40;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: min(360px, calc(100vw - 32px));
+  max-width: min(360px, calc(100% - 32px));
   pointer-events: none;
 }
 
@@ -856,15 +995,33 @@ dialog.tactile-dialog::backdrop {
   font-size: 0.84rem;
   font-weight: 600;
   box-shadow: var(--shadow-float);
+  overflow-wrap: break-word;
+}
+
+@media (pointer: coarse) {
+  .btn:not(.btn-sm):not(.btn-icon) {
+    min-block-size: 44px;
+  }
+
+  .btn-icon {
+    min-inline-size: 40px;
+    min-block-size: 40px;
+  }
+
+  .seg-btn {
+    min-block-size: 40px;
+  }
 }
 
 @media (max-width: 900px) {
   .app-shell {
-    padding: 12px 14px 28px;
+    padding-block: max(12px, env(safe-area-inset-top, 0px)) max(26px, env(safe-area-inset-bottom, 0px));
+    padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
   }
 
   .studio-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
   }
 
   .mobile-tabs {
@@ -874,8 +1031,10 @@ dialog.tactile-dialog::backdrop {
 
   .mobile-tabs .seg-btn {
     flex: 1 1 0;
-    padding: 7px 8px;
-    font-size: 0.8rem;
+    padding: 6px 6px;
+    gap: 5px;
+    font-size: 0.78rem;
+    white-space: nowrap;
   }
 
   .desktop-tabs-head {
@@ -886,9 +1045,13 @@ dialog.tactile-dialog::backdrop {
     display: none;
   }
 
+  .dropzone {
+    padding: 22px 14px;
+  }
+
   .qr-frame {
-    width: 144px;
-    height: 144px;
+    width: 140px;
+    height: 140px;
     padding: 8px;
   }
 
@@ -901,29 +1064,63 @@ dialog.tactile-dialog::backdrop {
     align-items: flex-start;
   }
 
+  .qr-info {
+    width: 100%;
+    flex: none;
+  }
+
   .topbar {
-    flex-wrap: wrap;
-    gap: 10px;
+    margin-bottom: 12px;
+    gap: 8px;
   }
 
   .topbar-controls {
-    margin-left: auto;
+    gap: 6px;
   }
 
   .device-chip-name {
-    max-width: 105px;
+    max-width: 96px;
   }
 
   .toast-region {
-    inset-inline: 14px;
-    inset-block-end: 14px;
+    inset-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
+    inset-block-end: max(12px, env(safe-area-inset-bottom, 0px));
     max-width: none;
+  }
+}
+
+@media (max-width: 460px) {
+  .ledger-row,
+  .clip-header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .ledger-actions {
+    margin-inline-start: auto;
+  }
+
+  .mobile-tabs .seg-btn {
+    font-size: 0.74rem;
+    padding: 6px 4px;
+    gap: 4px;
+  }
+
+  .mobile-tabs .seg-count {
+    padding: 1px 5px;
+    font-size: 0.68rem;
+  }
+
+  .mode-segmented .seg-btn {
+    font-size: 0.74rem;
+    padding: 6px 6px;
+    gap: 5px;
   }
 }
 
 /* Camera QR Scanner Modal & Viewfinder Frame */
 .qr-scanner-dialog {
-  width: min(420px, calc(100vw - 24px));
+  width: min(420px, calc(100% - 24px));
   padding: 18px;
 }
 

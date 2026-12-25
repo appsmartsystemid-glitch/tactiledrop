@@ -73,6 +73,8 @@ export interface ServerInfoResponse {
   port: number;
   isHost: boolean;
   requirePin: boolean;
+  authorized?: boolean;
+  supportsWebSocket?: boolean;
   askBeforeReceive?: boolean;
   pairingPin?: string;
   hostToken?: string;
@@ -103,8 +105,19 @@ export function buildHeaders(token: string | null, extra?: Record<string, string
   return headers;
 }
 
-export async function fetchServerInfo(baseUrl: string, token: string | null): Promise<ServerInfoResponse> {
-  const res = await fetch(`${baseUrl}/api/info`, {
+export async function fetchServerInfo(
+  baseUrl: string,
+  token: string | null,
+  peerMeta?: { clientId: string; name: string; platform: string }
+): Promise<ServerInfoResponse> {
+  const qs = peerMeta
+    ? `?${new URLSearchParams({
+        clientId: peerMeta.clientId,
+        name: peerMeta.name,
+        platform: peerMeta.platform
+      }).toString()}`
+    : '';
+  const res = await fetch(`${baseUrl}/api/info${qs}`, {
     headers: buildHeaders(token)
   });
   if (!res.ok) {

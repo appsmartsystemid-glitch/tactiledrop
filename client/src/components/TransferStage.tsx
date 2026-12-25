@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { SharedFileItem, UploadProgressEvent } from '../lib/api';
 import { formatBytes, formatSpeed, formatTime } from '../lib/format';
+import { downloadNativeFile, isCapacitorNative, startNativeHost } from '../lib/nativeBridge';
 
 interface TransferStageProps {
   files: SharedFileItem[];
@@ -31,6 +32,7 @@ interface TransferStageProps {
   onOpenFolderExplorer: () => Promise<void>;
   onUploadFiles: (files: File[]) => Promise<void>;
   onDeleteFile: (id: string) => Promise<void>;
+  onNotify?: (msg: string) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   mediaInputRef: React.RefObject<HTMLInputElement | null>;
 }
@@ -64,11 +66,14 @@ export function TransferStage({
   onOpenFolderExplorer,
   onUploadFiles,
   onDeleteFile,
+  onNotify,
   fileInputRef,
   mediaInputRef
 }: TransferStageProps) {
   const [dragging, setDragging] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const dragDepth = useRef(0);
+  const isNative = isCapacitorNative();
 
   function handleDragEnter(e: React.DragEvent) {
     e.preventDefault();
@@ -105,13 +110,46 @@ export function TransferStage({
   }
 
   function buildDownloadHref(file: SharedFileItem): string {
+    if (file.downloadUrl.startsWith('blob:') || file.downloadUrl.startsWith('http')) {
+      return file.downloadUrl;
+    }
     const url = `${baseUrl}${file.downloadUrl}`;
     if (!token) return url;
     return `${url}?token=${encodeURIComponent(token)}`;
   }
 
+  async function handleNativeDownload(file: SharedFileItem) {
+    if (downloadingId === file.id) return;
+    setDownloadingId(file.id);
+    try {
+      const href = buildDownloadHref(file);
+      if (href.startsWith('blob:')) {
+        const status = await startNativeHost('HayyanDrop');
+        const localPort = status?.port || 4747;
+        const blob = await fetch(href).then((r) => r.blob());
+        const form = new FormData();
+        form.append('file', blob, file.name);
+        const saveRes = await fetch(
+          `http://127.0.0.1:${localPort}/api/upload?senderName=${encodeURIComponent(file.senderName)}`,
+          { method: 'POST', body: form }
+        );
+        if (!saveRes.ok) {
+          throw new Error('Gagal menyimpan file ke penyimpanan HP.');
+        }
+        onNotify?.(`${file.name} tersimpan di Downloads/HayyanDrop`);
+      } else {
+        const res = await downloadNativeFile(href, file.name);
+        onNotify?.(`${res.filename} tersimpan di ${res.location}`);
+      }
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Gagal mengunduh file ke HP.');
+    } finally {
+      setDownloadingId((prev) => (prev === file.id ? null : prev));
+    }
+  }
+
   return (
-    <div>
+    <div className="transfer-stage">
       <div
         className={`dropzone ${dragging ? 'dragging' : ''}`}
         onDragEnter={handleDragEnter}
@@ -120,7 +158,7 @@ export function TransferStage({
         onDrop={handleDrop}
       >
         <UploadCloud size={26} style={{ color: 'var(--accent-primary)' }} aria-hidden="true" />
-        <div style={{ fontWeight: 700, fontSize: '0.96rem', marginTop: '6px' }}>
+        <div className="dropzone-title">
           {dragging ? 'Lepaskan untuk mengirim' : `Kirim ke ${targetName}`}
         </div>
         <div className="panel-kicker">
@@ -197,7 +235,7 @@ export function TransferStage({
         </div>
       )}
 
-      {isHost && downloadDir && (
+      {isHost && downloadDir ? (
         <div className="folder-bar">
           <div className="folder-path-wrap">
             <span className="panel-kicker">Simpan ke:</span>
@@ -236,17 +274,21 @@ export function TransferStage({
             </button>
           </div>
         </div>
-      )}
+      ) : isHost && isNative ? (
+        <p className="panel-kicker" style={{ margin: '10px 2px 0' }}>
+          File masuk otomatis tersimpan di <span className="mono">Downloads/HayyanDrop</span>.
+        </p>
+      ) : null}
 
-      <div style={{ marginTop: '16px' }}>
-        <div className="panel-head" style={{ marginBottom: '6px' }}>
-          <h3 className="panel-title" style={{ fontSize: '0.84rem' }}>
+      <div className="ledger-section">
+        <div className="panel-head" style={{ marginBottom: '8px' }}>
+          <h3 className="panel-title" style={{ fontSize: '0.86rem' }}>
             File Sesi Ini ({files.length})
           </h3>
         </div>
 
         {files.length === 0 ? (
-          <p className="panel-kicker" style={{ margin: '6px 0 0' }}>
+          <p className="panel-kicker" style={{ margin: '4px 0 0' }}>
             Belum ada file yang dikirim.
           </p>
         ) : (
@@ -258,7 +300,7 @@ export function TransferStage({
                     <div className="file-badge">
                       <FileCategoryIcon mimeType={file.mimeType} name={file.name} />
                     </div>
-                    <div style={{ minWidth: 0 }}>
+                    <div className="file-text-col">
                       <div className="file-title">{file.name}</div>
                       <div className="file-meta mono">
                         {formatBytes(file.size)} • {file.senderName}
@@ -269,16 +311,29 @@ export function TransferStage({
                   </div>
 
                   <div className="ledger-actions">
-                    <a
-                      href={buildDownloadHref(file)}
-                      download={file.name}
-                      className="btn btn-subtle btn-sm"
-                      style={{ textDecoration: 'none' }}
-                      aria-label={`Unduh ${file.name}`}
-                    >
-                      <Download size={14} aria-hidden="true" />
-                      Unduh
-                    </a>
+                    {isNative ? (
+                      <button
+                        type="button"
+                        className="btn btn-subtle btn-sm"
+                        disabled={downloadingId === file.id}
+                        onClick={() => handleNativeDownload(file)}
+                        aria-label={`Unduh ${file.name}`}
+                      >
+                        <Download size={14} aria-hidden="true" />
+                        {downloadingId === file.id ? 'Menyimpan...' : 'Unduh'}
+                      </button>
+                    ) : (
+                      <a
+                        href={buildDownloadHref(file)}
+                        download={file.name}
+                        className="btn btn-subtle btn-sm"
+                        style={{ textDecoration: 'none' }}
+                        aria-label={`Unduh ${file.name}`}
+                      >
+                        <Download size={14} aria-hidden="true" />
+                        Unduh
+                      </a>
+                    )}
                     <button
                       type="button"
                       className="btn btn-icon"

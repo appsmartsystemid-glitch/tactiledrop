@@ -1,4 +1,4 @@
-import { Laptop, Radio, RefreshCw, ScanLine, Smartphone, Wifi } from 'lucide-react';
+import { Laptop, Radio, RefreshCw, Smartphone, Wifi } from 'lucide-react';
 import type { RadarPeer, WebPeer } from '../lib/api';
 
 export interface SelectedTarget {
@@ -10,6 +10,7 @@ export interface SelectedTarget {
 
 interface RadarPanelProps {
   hostName: string;
+  currentClientId: string;
   isHost: boolean;
   isNativeApp: boolean;
   nativeRunning: boolean;
@@ -19,8 +20,6 @@ interface RadarPanelProps {
   onSelectTarget: (target: SelectedTarget) => void;
   onRefresh: () => void;
   onToggleNativeHost: () => void;
-  onOpenConnectDialog: () => void;
-  onOpenQrScanner?: () => void;
 }
 
 function PlatformIcon({ platform }: { platform: string }) {
@@ -32,6 +31,7 @@ function PlatformIcon({ platform }: { platform: string }) {
 
 export function RadarPanel({
   hostName,
+  currentClientId,
   isHost,
   isNativeApp,
   nativeRunning,
@@ -40,16 +40,15 @@ export function RadarPanel({
   selectedTarget,
   onSelectTarget,
   onRefresh,
-  onToggleNativeHost,
-  onOpenConnectDialog,
-  onOpenQrScanner
+  onToggleNativeHost
 }: RadarPanelProps) {
-  const totalNearby = radarPeers.length + webPeers.length;
+  const otherWebPeers = webPeers.filter((peer) => peer.id !== currentClientId);
+  const totalNearby = radarPeers.length + otherWebPeers.length;
 
   return (
     <div aria-labelledby="radar-heading">
       <div className="panel-head">
-        <div>
+        <div className="panel-head-text">
           <h2 id="radar-heading" className="panel-title">
             <Radio size={16} aria-hidden="true" />
             Tujuan Kirim
@@ -57,40 +56,32 @@ export function RadarPanel({
           <span className="panel-kicker">
             {totalNearby > 0
               ? `${totalNearby} perangkat lain di jaringan`
-              : 'Siap di Wi-Fi / Hotspot lokal'}
+              : 'Siap di jaringan lokal'}
           </span>
         </div>
-        <button
-          type="button"
-          className="btn btn-icon"
-          onClick={onRefresh}
-          aria-label="Segarkan daftar perangkat"
-        >
-          <RefreshCw size={15} aria-hidden="true" />
-        </button>
-      </div>
 
-      {(isNativeApp || !isHost) && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
-          {onOpenQrScanner && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={onOpenQrScanner}>
-              <ScanLine size={15} aria-hidden="true" />
-              Scan QR Kamera
+        <div className="panel-head-actions">
+          {isNativeApp && (
+            <button
+              type="button"
+              className={`btn btn-sm ${nativeRunning ? 'btn-subtle' : 'btn-primary'}`}
+              onClick={onToggleNativeHost}
+              aria-pressed={nativeRunning}
+            >
+              <Wifi size={14} aria-hidden="true" />
+              <span>{nativeRunning ? 'Receiver On' : 'Receiver Off'}</span>
             </button>
           )}
-          {isNativeApp && (
-            <>
-              <button type="button" className="btn btn-subtle btn-sm" onClick={onToggleNativeHost}>
-                <Wifi size={15} aria-hidden="true" />
-                {nativeRunning ? 'Matikan Receiver HP' : 'Aktifkan Receiver HP'}
-              </button>
-              <button type="button" className="btn btn-sm" onClick={onOpenConnectDialog}>
-                Hubungkan IP
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={onRefresh}
+            aria-label="Segarkan daftar perangkat"
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+          </button>
         </div>
-      )}
+      </div>
 
       <ul className="peer-list" aria-label="Daftar target transfer">
         <li>
@@ -108,14 +99,18 @@ export function RadarPanel({
           >
             <div className="peer-meta">
               <div className="peer-avatar">
-                <Laptop size={16} aria-hidden="true" />
+                {isHost && isNativeApp ? (
+                  <Smartphone size={16} aria-hidden="true" />
+                ) : (
+                  <Laptop size={16} aria-hidden="true" />
+                )}
               </div>
-              <div style={{ minWidth: 0 }}>
+              <div className="peer-text">
                 <div className="peer-name">
-                  {isHost ? 'Semua Perangkat (Hub)' : hostName}
+                  {isHost ? 'Semua Perangkat' : hostName}
                 </div>
                 <div className="peer-sub">
-                  {isHost ? 'Dibagikan ke semua yang tersambung' : 'Kirim ke Desktop ini'}
+                  {isHost ? 'Bagikan ke semua yang terhubung' : 'Kirim ke perangkat Hub ini'}
                 </div>
               </div>
             </div>
@@ -126,7 +121,7 @@ export function RadarPanel({
           </button>
         </li>
 
-        {webPeers.map((peer) => (
+        {otherWebPeers.map((peer) => (
           <li key={`web-${peer.id}`}>
             <button
               type="button"
@@ -144,12 +139,12 @@ export function RadarPanel({
                 <div className="peer-avatar">
                   <PlatformIcon platform={peer.platform} />
                 </div>
-                <div style={{ minWidth: 0 }}>
+                <div className="peer-text">
                   <div className="peer-name">{peer.name}</div>
                   <div className="peer-sub mono">{peer.ip.replace('::ffff:', '')}</div>
                 </div>
               </div>
-              <span className="status-pill">HP</span>
+              <span className="status-pill">Browser</span>
             </button>
           </li>
         ))}
@@ -175,7 +170,7 @@ export function RadarPanel({
                 <div className="peer-avatar">
                   <PlatformIcon platform={peer.platform} />
                 </div>
-                <div style={{ minWidth: 0 }}>
+                <div className="peer-text">
                   <div className="peer-name">{peer.name}</div>
                   <div className="peer-sub mono">
                     {peer.address}:{peer.port}

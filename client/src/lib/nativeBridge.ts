@@ -23,6 +23,10 @@ export interface TactileLocalTransferPlugin {
   stopLocalServer(): Promise<{ stopped: boolean }>;
   getLocalStatus(): Promise<NativeServerStatus>;
   scanPeers(): Promise<{ peers: NativePeer[] }>;
+  downloadFile(options: {
+    url: string;
+    filename?: string;
+  }): Promise<{ saved: boolean; filename: string; location: string }>;
 }
 
 const TactileLocalTransfer = registerPlugin<TactileLocalTransferPlugin>('TactileLocalTransfer');
@@ -49,6 +53,15 @@ export async function stopNativeHost(): Promise<void> {
   }
 }
 
+export async function getNativeStatus(): Promise<NativeServerStatus | null> {
+  if (!isCapacitorNative()) return null;
+  try {
+    return await TactileLocalTransfer.getLocalStatus();
+  } catch {
+    return null;
+  }
+}
+
 export async function scanNativePeers(): Promise<NativePeer[]> {
   if (!isCapacitorNative()) return [];
   try {
@@ -57,4 +70,11 @@ export async function scanNativePeers(): Promise<NativePeer[]> {
   } catch {
     return [];
   }
+}
+
+export async function downloadNativeFile(
+  url: string,
+  filename?: string
+): Promise<{ saved: boolean; filename: string; location: string }> {
+  return TactileLocalTransfer.downloadFile({ url, filename });
 }
