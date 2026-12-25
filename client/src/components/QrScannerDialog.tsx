@@ -49,6 +49,10 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
   const streamRef = useRef<MediaStream | null>(null);
   const captureInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const onCloseRef = useRef(onClose);
+  const onScannedRef = useRef(onScanned);
+  onCloseRef.current = onClose;
+  onScannedRef.current = onScanned;
 
   const [cameraState, setCameraState] = useState<'idle' | 'starting' | 'live' | 'fallback'>('idle');
   const [statusMessage, setStatusMessage] = useState('');
@@ -162,8 +166,8 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
             const parsed = parseJoinQrPayload(raw);
             if (parsed) {
               stopCameraStream();
-              onScanned(parsed);
-              onClose();
+              onScannedRef.current(parsed);
+              onCloseRef.current();
             } else {
               setErrorMessage('QR terbaca, namun bukan alamat/kode ruang HayyanDrop yang valid.');
             }
@@ -189,7 +193,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
       if (scanTimer !== null) window.clearInterval(scanTimer);
       stopCameraStream();
     };
-  }, [open, onClose, onScanned, retryTick]);
+  }, [open, retryTick]);
 
   async function handleImagePicked(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];

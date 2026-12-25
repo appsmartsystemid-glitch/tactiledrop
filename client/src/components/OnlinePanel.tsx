@@ -36,8 +36,14 @@ export function OnlinePanel({
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
 
-  const onlineQrPayload =
-    typeof window !== 'undefined' && window.location.protocol === 'https:'
+  const publicAppUrl = (
+    (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_PUBLIC_APP_URL ?? ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const onlineQrPayload = publicAppUrl
+    ? `${publicAppUrl}/?online=${roomCode}`
+    : typeof window !== 'undefined' && window.location.protocol === 'https:'
       ? `${window.location.origin}/?online=${roomCode}`
       : `hayyandrop://online?room=${roomCode}`;
 
@@ -161,7 +167,7 @@ export function OnlinePanel({
               Ruang Online
             </h2>
             <span className="panel-kicker">
-              Scan QR atau ketik kode di perangkat lain
+              Buka HayyanDrop di HP lalu Scan QR atau ketik kode
             </span>
           </div>
           <button

@@ -78,6 +78,39 @@ public class TactileLocalTransferPlugin extends Plugin {
     private final List<JSONObject> receivedFilesList = Collections.synchronizedList(new ArrayList<>());
     private final List<JSONObject> textClips = Collections.synchronizedList(new ArrayList<>());
 
+    private static volatile String pendingOnlineRoom = null;
+    private static volatile TactileLocalTransferPlugin activeInstance = null;
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = this;
+    }
+
+    public static void handleOnlineDeepLink(String rawRoom) {
+        if (rawRoom == null) return;
+        String clean = rawRoom.trim().toUpperCase(Locale.ROOT);
+        if (!clean.matches("^[A-Z0-9-]{4,12}$")) return;
+
+        TactileLocalTransferPlugin inst = activeInstance;
+        if (inst != null) {
+            JSObject payload = new JSObject();
+            payload.put("roomCode", clean);
+            inst.notifyListeners("onlineRoomLink", payload, true);
+        } else {
+            pendingOnlineRoom = clean;
+        }
+    }
+
+    @PluginMethod
+    public void consumePendingOnlineRoom(PluginCall call) {
+        String room = pendingOnlineRoom;
+        pendingOnlineRoom = null;
+        JSObject res = new JSObject();
+        res.put("roomCode", room);
+        call.resolve(res);
+    }
+
     @PluginMethod
     public void startLocalServer(PluginCall call) {
         Integer requestedPort = call.getInt("port", 4747);

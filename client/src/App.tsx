@@ -48,7 +48,9 @@ import {
   type OnlinePeer
 } from './lib/onlineBridge';
 import {
+  consumePendingNativeOnlineRoom,
   isCapacitorNative,
+  listenNativeOnlineRoomLinks,
   scanNativePeers,
   startNativeHost,
   stopNativeHost
@@ -548,17 +550,44 @@ export function App() {
     };
   }, [loadHub, serverInfo?.supportsWebSocket, wsConnected]);
 
-  // Periodic native radar peer scan on APK
+  // Periodic native radar peer scan & deep-link listener on APK
   useEffect(() => {
     if (!isNative) return;
+    let removeListener: (() => void) | null = null;
+    let active = true;
+
+    const joinFromLink = (roomCode: string) => {
+      const clean = normalizeRoomCode(roomCode);
+      if (!/^[A-Z0-9-]{4,12}$/.test(clean)) return;
+      setTransferMode('online');
+      setOnlineRoomCode(clean);
+      setOnlineSelectedPeerId(null);
+      selectTab('files');
+      notify(`Bergabung ke Ruang Online ${clean}`);
+    };
+
+    void consumePendingNativeOnlineRoom().then((room) => {
+      if (active && room) joinFromLink(room);
+    });
+    void listenNativeOnlineRoomLinks((room) => {
+      if (active) joinFromLink(room);
+    }).then((unsub) => {
+      if (active) removeListener = unsub;
+      else unsub();
+    });
+
     const timer = window.setInterval(async () => {
       const peers = await scanNativePeers();
       if (peers.length > 0) {
         setServerInfo((prev) => (prev ? { ...prev, radarPeers: peers } : prev));
       }
     }, 3000);
-    return () => window.clearInterval(timer);
-  }, [isNative]);
+    return () => {
+      active = false;
+      removeListener?.();
+      window.clearInterval(timer);
+    };
+  }, [isNative, notify]);
 
   // Online Mode (Internet P2P + WSS signaling) lifecycle
   useEffect(() => {

@@ -2,6 +2,7 @@ package id.tactiledrop.app;
 
 import android.app.DownloadManager;
 import android.content.Context;
+import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
@@ -37,6 +38,25 @@ public class MainActivity extends BridgeActivity {
           }
         } catch (Exception ignored) {}
       });
+    }
+
+    extractAndForwardDeepLink(getIntent());
+  }
+
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    setIntent(intent);
+    extractAndForwardDeepLink(intent);
+  }
+
+  private void extractAndForwardDeepLink(Intent intent) {
+    if (intent == null) return;
+    Uri data = intent.getData();
+    if (data == null) return;
+    if ("hayyandrop".equalsIgnoreCase(data.getScheme()) && "online".equalsIgnoreCase(data.getHost())) {
+      String room = data.getQueryParameter("room");
+      TactileLocalTransferPlugin.handleOnlineDeepLink(room);
     }
   }
 }

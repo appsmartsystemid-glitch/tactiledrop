@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 
 export interface NativePeer {
   deviceId: string;
@@ -27,6 +27,11 @@ export interface TactileLocalTransferPlugin {
     url: string;
     filename?: string;
   }): Promise<{ saved: boolean; filename: string; location: string }>;
+  consumePendingOnlineRoom(): Promise<{ roomCode: string | null }>;
+  addListener(
+    eventName: 'onlineRoomLink',
+    listenerFunc: (data: { roomCode?: string }) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const TactileLocalTransfer = registerPlugin<TactileLocalTransferPlugin>('TactileLocalTransfer');
@@ -77,4 +82,30 @@ export async function downloadNativeFile(
   filename?: string
 ): Promise<{ saved: boolean; filename: string; location: string }> {
   return TactileLocalTransfer.downloadFile({ url, filename });
+}
+
+export async function consumePendingNativeOnlineRoom(): Promise<string | null> {
+  if (!isCapacitorNative()) return null;
+  try {
+    const res = await TactileLocalTransfer.consumePendingOnlineRoom();
+    return res.roomCode ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listenNativeOnlineRoomLinks(
+  onRoom: (roomCode: string) => void
+): Promise<() => void> {
+  if (!isCapacitorNative()) return () => {};
+  try {
+    const handle = await TactileLocalTransfer.addListener('onlineRoomLink', (data) => {
+      if (data?.roomCode) onRoom(data.roomCode);
+    });
+    return () => {
+      void handle.remove();
+    };
+  } catch {
+    return () => {};
+  }
 }

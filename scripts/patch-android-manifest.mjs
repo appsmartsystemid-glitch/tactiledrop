@@ -42,6 +42,16 @@ if (fs.existsSync(manifestPath)) {
       '<application\n        android:usesCleartextTraffic="true"'
     );
   }
+  if (!manifest.includes('android:scheme="hayyandrop"')) {
+    const deepLinkFilter =
+      '            <intent-filter>\n' +
+      '                <action android:name="android.intent.action.VIEW" />\n' +
+      '                <category android:name="android.intent.category.DEFAULT" />\n' +
+      '                <category android:name="android.intent.category.BROWSABLE" />\n' +
+      '                <data android:scheme="hayyandrop" android:host="online" />\n' +
+      '            </intent-filter>\n        </activity>';
+    manifest = manifest.replace('        </activity>', deepLinkFilter);
+  }
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
 
