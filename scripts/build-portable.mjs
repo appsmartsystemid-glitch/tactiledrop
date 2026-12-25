@@ -111,7 +111,7 @@ if (process.platform === 'win32') {
     "$desktopDir = [Environment]::GetFolderPath('Desktop')",
     "$startDir = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'",
     "$targets = @((Join-Path $desktopDir 'HayyanDrop.lnk'), (Join-Path $startDir 'HayyanDrop.lnk'))",
-    "foreach ($lnkPath in $targets) { $sc = $ws.CreateShortcut($lnkPath); if ($useHeadless) { $sc.TargetPath = Join-Path $env:SystemRoot 'System32\\conhost.exe'; $sc.Arguments = '--headless ' + $q + (Join-Path $dst 'node.exe') + $q + ' ' + $q + (Join-Path $dst 'hayyandrop.cjs') + $q; $sc.WindowStyle = 1 } else { $sc.TargetPath = Join-Path $dst 'HayyanDrop.bat'; $sc.Arguments = ''; $sc.WindowStyle = 7 }; $sc.WorkingDirectory = $dst; $sc.IconLocation = (Join-Path $dst 'hayyandrop.ico') + ',0'; $sc.Description = 'HayyanDrop - Transfer File dan Teks Lokal Instan'; $sc.Save() }",
+    "foreach ($lnkPath in $targets) { $sc = $ws.CreateShortcut($lnkPath); if ($useHeadless) { $sc.TargetPath = Join-Path $env:SystemRoot 'System32\\conhost.exe'; $sc.Arguments = '--headless ' + $q + (Join-Path $dst 'node.exe') + $q + ' ' + $q + (Join-Path $dst 'hayyandrop.cjs') + $q; $sc.WindowStyle = 1 } else { $sc.TargetPath = Join-Path $dst 'HayyanDrop.bat'; $sc.Arguments = ''; $sc.WindowStyle = 7 }; $sc.WorkingDirectory = $dst; $sc.IconLocation = (Join-Path $dst 'hayyandrop.ico') + ',0'; $sc.Description = 'HayyanDrop - Transfer File dan Teks Offline & Online'; $sc.Save() }",
     "Write-Host '[OK] Ikon HayyanDrop berhasil dipasang di Desktop dan Start Menu.' -ForegroundColor Green",
     "Write-Host ('     Lokasi aplikasi: ' + $dst)"
   ].join('; ');
