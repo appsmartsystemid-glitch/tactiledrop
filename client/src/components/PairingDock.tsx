@@ -37,9 +37,9 @@ export function PairingDock({
     }
     let active = true;
     QRCode.toDataURL(joinUrl, {
-      margin: 1,
-      width: 360,
-      color: { dark: '#191816', light: '#FAF9F6' }
+      margin: 2,
+      width: 400,
+      color: { dark: '#111111', light: '#FFFFFF' }
     })
       .then((url) => {
         if (active) setQrDataUrl(url);

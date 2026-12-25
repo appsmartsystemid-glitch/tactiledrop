@@ -515,11 +515,11 @@ svg {
 }
 
 .qr-frame {
-  width: clamp(150px, 18vw, 200px);
-  height: clamp(150px, 18vw, 200px);
+  width: clamp(164px, 18vw, 210px);
+  height: clamp(164px, 18vw, 210px);
   padding: 8px;
   border-radius: var(--radius-md);
-  background: #FAF9F6;
+  background: #FFFFFF;
   border: 1px solid var(--border-stone);
   display: grid;
   place-items: center;
