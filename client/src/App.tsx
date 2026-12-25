@@ -24,6 +24,7 @@ import {
   pollTransferApproval,
   pushToNativePeer,
   requestTransferApproval,
+  saveHostLocalFile,
   sendTextClip,
   shutdownHostServer,
   updateHostSettings,
@@ -195,6 +196,9 @@ export function App() {
   const approvalWaitersRef = useRef<Map<string, (accepted: boolean) => void>>(new Map());
   const wsRef = useRef<WebSocket | null>(null);
   const onlineSessionRef = useRef<OnlineRoomSession | null>(null);
+  const onlinePendingBlobsRef = useRef<Map<string, SharedFileItem>>(new Map());
+  const serverInfoRef = useRef<ServerInfoResponse | null>(null);
+  serverInfoRef.current = serverInfo;
   const explicitRemoteConnectRef = useRef(false);
   const myNameRef = useRef(myName);
   myNameRef.current = myName;
@@ -625,6 +629,48 @@ export function App() {
         },
         onFileReceived: (file) => {
           setOnlineFiles((prev) => [file, ...prev]);
+          const hostInfo = serverInfoRef.current;
+          if (!isNative && hostInfo?.isHost && hostInfo.hostToken && file.downloadUrl.startsWith('blob:')) {
+            if (hostInfo.askBeforeReceive) {
+              const approvalId = `online-${file.id}`;
+              onlinePendingBlobsRef.current.set(approvalId, file);
+              setApprovalQueue((prev) => [
+                ...prev,
+                {
+                  id: approvalId,
+                  senderId: file.senderId,
+                  senderName: file.senderName,
+                  senderIp: 'Online',
+                  kind: 'files',
+                  fileSummary: {
+                    count: 1,
+                    totalBytes: file.size,
+                    names: [file.name]
+                  },
+                  createdAt: file.createdAt
+                }
+              ]);
+              return;
+            }
+            void fetch(file.downloadUrl)
+              .then((r) => r.blob())
+              .then((blob) =>
+                saveHostLocalFile(
+                  baseUrl,
+                  hostInfo.hostToken!,
+                  blob,
+                  file.name,
+                  hostInfo.downloadDir
+                )
+              )
+              .then((saved) => {
+                notify(`${file.name} tersimpan ke ${saved.downloadDir}`);
+              })
+              .catch(() => {
+                notify(`${file.senderName} mengirim ${file.name} (${formatBytes(file.size)})`);
+              });
+            return;
+          }
           notify(`${file.senderName} mengirim ${file.name} (${formatBytes(file.size)})`);
         },
         onTextReceived: (clip) => {
@@ -946,10 +992,30 @@ export function App() {
     if (!activeApproval || approvalBusy) return;
     setApprovalBusy(true);
     try {
-      const res = await acceptTransferApproval(baseUrl, activeApproval.id, approvalDir);
-      setServerInfo((prev) => (prev ? { ...prev, downloadDir: res.downloadDir } : prev));
-      setApprovalQueue((prev) => prev.filter((a) => a.id !== activeApproval.id));
-      notify(`Menerima file ke ${res.downloadDir}`);
+      if (activeApproval.id.startsWith('online-')) {
+        const pendingFile = onlinePendingBlobsRef.current.get(activeApproval.id);
+        const hostToken = serverInfo?.hostToken;
+        if (!pendingFile || !hostToken) {
+          throw new Error('File online sudah tidak tersedia.');
+        }
+        const blob = await fetch(pendingFile.downloadUrl).then((r) => r.blob());
+        const res = await saveHostLocalFile(
+          baseUrl,
+          hostToken,
+          blob,
+          pendingFile.name,
+          approvalDir || serverInfo?.downloadDir
+        );
+        onlinePendingBlobsRef.current.delete(activeApproval.id);
+        setServerInfo((prev) => (prev ? { ...prev, downloadDir: res.downloadDir } : prev));
+        setApprovalQueue((prev) => prev.filter((a) => a.id !== activeApproval.id));
+        notify(`Menerima file ke ${res.downloadDir}`);
+      } else {
+        const res = await acceptTransferApproval(baseUrl, activeApproval.id, approvalDir);
+        setServerInfo((prev) => (prev ? { ...prev, downloadDir: res.downloadDir } : prev));
+        setApprovalQueue((prev) => prev.filter((a) => a.id !== activeApproval.id));
+        notify(`Menerima file ke ${res.downloadDir}`);
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal menyetujui file masuk.');
     } finally {
@@ -961,7 +1027,11 @@ export function App() {
     if (!activeApproval || approvalBusy) return;
     setApprovalBusy(true);
     try {
-      await declineTransferApproval(baseUrl, activeApproval.id);
+      if (activeApproval.id.startsWith('online-')) {
+        onlinePendingBlobsRef.current.delete(activeApproval.id);
+      } else {
+        await declineTransferApproval(baseUrl, activeApproval.id);
+      }
       setApprovalQueue((prev) => prev.filter((a) => a.id !== activeApproval.id));
       notify('Pengiriman file ditolak.');
     } catch {
@@ -1388,9 +1458,9 @@ export function App() {
               uploading={uploading}
               baseUrl={baseUrl}
               token={token}
-              isHost={transferMode === 'offline' && Boolean(serverInfo?.isHost)}
-              downloadDir={transferMode === 'offline' ? serverInfo?.downloadDir : undefined}
-              askBeforeReceive={transferMode === 'offline' ? serverInfo?.askBeforeReceive : false}
+              isHost={Boolean(serverInfo?.isHost)}
+              downloadDir={serverInfo?.downloadDir}
+              askBeforeReceive={serverInfo?.askBeforeReceive}
               waitingApproval={waitingApproval}
               onToggleAskBeforeReceive={handleToggleAskBeforeReceive}
               onPickFolder={handlePickFolder}

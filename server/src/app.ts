@@ -568,6 +568,48 @@ export async function createServer(
     return { opened: true, downloadDir: config.downloadDir };
   });
 
+  // Save file received via WebRTC/Online Mode directly into host Desktop folder (loopback + host-local token)
+  app.post('/api/host/save-local', async (request, reply) => {
+    if (!isLoopbackIp(request.ip)) {
+      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang dapat menyimpan lokal.' });
+    }
+    const token = extractAuthToken(request);
+    const verified = token ? verifySessionToken(token, config.sessionSecret) : { valid: false };
+    if (!verified.valid || verified.deviceId !== 'host-local') {
+      return reply.code(401).send({ error: 'Token otorisasi host lokal tidak valid.' });
+    }
+
+    const query = request.query as { downloadDir?: string };
+    let targetDir = config.downloadDir;
+    if (query.downloadDir?.trim()) {
+      try {
+        targetDir = applyDownloadDir(query.downloadDir);
+      } catch (err) {
+        return reply.code(400).send({
+          error: err instanceof Error ? err.message : 'Folder simpan tidak dapat digunakan.'
+        });
+      }
+    }
+
+    const saved: Array<{ name: string; fullPath: string }> = [];
+    const parts = request.parts();
+    for await (const part of parts) {
+      if (part.type !== 'file') continue;
+      const { fileName, fullPath } = resolveSafeDownloadPath(targetDir, part.filename);
+      await pipeline(part.file, fs.createWriteStream(fullPath));
+      if (part.file.truncated) {
+        if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+        return reply.code(413).send({ error: `Ukuran file ${fileName} melebihi batas maksimal.` });
+      }
+      saved.push({ name: fileName, fullPath });
+    }
+
+    if (saved.length === 0) {
+      return reply.code(400).send({ error: 'Tidak ada file yang disimpan.' });
+    }
+    return { saved, downloadDir: targetDir };
+  });
+
   // Clean server shutdown from local desktop UI (requires loopback + host-local HMAC token)
   app.post('/api/host/shutdown', async (request, reply) => {
     if (!isLoopbackIp(request.ip)) {

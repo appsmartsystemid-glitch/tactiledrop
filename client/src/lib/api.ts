@@ -294,6 +294,28 @@ export async function openHostFolder(baseUrl: string): Promise<void> {
   }
 }
 
+export async function saveHostLocalFile(
+  baseUrl: string,
+  hostToken: string,
+  blob: Blob,
+  fileName: string,
+  downloadDir?: string
+): Promise<{ saved: Array<{ name: string; fullPath: string }>; downloadDir: string }> {
+  const qs = downloadDir ? `?downloadDir=${encodeURIComponent(downloadDir)}` : '';
+  const form = new FormData();
+  form.append('file', blob, fileName);
+  const res = await fetch(`${baseUrl}/api/host/save-local${qs}`, {
+    method: 'POST',
+    headers: buildHeaders(hostToken),
+    body: form
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal menyimpan file ke folder Desktop.');
+  }
+  return data;
+}
+
 export async function shutdownHostServer(baseUrl: string, hostToken: string): Promise<void> {
   const res = await fetch(`${baseUrl}/api/host/shutdown`, {
     method: 'POST',

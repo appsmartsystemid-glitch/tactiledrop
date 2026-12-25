@@ -495,3 +495,62 @@ test('App-mode server triggers shutdown after loopback WebSocket disconnects pas
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('Host save-local endpoint requires loopback + host-local token and writes safely to chosen dir', async () => {
+  const dirDefault = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-sl-def-'));
+  const dirCustom = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-sl-cus-'));
+  const config: ServerConfig = {
+    port: 0,
+    host: '127.0.0.1',
+    discoveryPort: 0,
+    discoveryMulticastGroup: '239.255.47.47',
+    deviceId: 'test-device-save-local',
+    deviceName: 'Test Save Local Host',
+    sessionSecret: 'test-secret-0123456789abcdef0123456789',
+    downloadDir: dirDefault,
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    allowedOrigins: []
+  };
+
+  const ctx = await createServer(config, { enableDiscovery: false, persistSettings: false });
+  try {
+    const infoRes = await ctx.app.inject({ method: 'GET', url: '/api/info' });
+    const { hostToken } = infoRes.json();
+
+    const boundary = '----TactileSaveLocal';
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="../online-doc.txt"\r\nContent-Type: text/plain\r\n\r\n`),
+      Buffer.from('Data dari Mode Online'),
+      Buffer.from(`\r\n--${boundary}--\r\n`)
+    ]);
+
+    const remoteRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/host/save-local',
+      remoteAddress: '192.168.1.99',
+      headers: {
+        authorization: `Bearer ${hostToken}`,
+        'content-type': `multipart/form-data; boundary=${boundary}`
+      },
+      payload: body
+    });
+    assert.equal(remoteRes.statusCode, 403);
+
+    const localRes = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/host/save-local?downloadDir=${encodeURIComponent(dirCustom)}`,
+      headers: {
+        authorization: `Bearer ${hostToken}`,
+        'content-type': `multipart/form-data; boundary=${boundary}`
+      },
+      payload: body
+    });
+    assert.equal(localRes.statusCode, 200);
+    assert.equal(localRes.json().downloadDir, path.resolve(dirCustom));
+    assert.equal(fs.readFileSync(path.join(dirCustom, 'online-doc.txt'), 'utf8'), 'Data dari Mode Online');
+  } finally {
+    await ctx.app.close();
+    fs.rmSync(dirDefault, { recursive: true, force: true });
+    fs.rmSync(dirCustom, { recursive: true, force: true });
+  }
+});
