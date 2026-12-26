@@ -44,6 +44,12 @@ import {
   type ParsedJoinQrPayload
 } from './lib/format';
 import {
+  clearSessionToken,
+  persistHubUrl,
+  persistSessionToken,
+  resolveOfflineQrPairing
+} from './lib/pairing';
+import {
   generateOnlineRoomCode,
   OnlineRoomSession,
   type OnlinePeer
@@ -182,6 +188,7 @@ export function App() {
   });
   const [hubUrlInput, setHubUrlInput] = useState(baseUrl || 'http://192.168.1.10:4747');
   const [wsReconnectTick, setWsReconnectTick] = useState(0);
+  const [hubRefreshTick, setHubRefreshTick] = useState(0);
   const [selectedTarget, setSelectedTarget] = useState<SelectedTarget>({
     kind: 'hub',
     id: 'hub',
@@ -200,6 +207,13 @@ export function App() {
   const serverInfoRef = useRef<ServerInfoResponse | null>(null);
   serverInfoRef.current = serverInfo;
   const explicitRemoteConnectRef = useRef(false);
+  const activeBaseUrlRef = useRef(baseUrl);
+  activeBaseUrlRef.current = baseUrl;
+  const scannerOpenRef = useRef(scannerOpen);
+  scannerOpenRef.current = scannerOpen;
+  const transferModeRef = useRef(transferMode);
+  transferModeRef.current = transferMode;
+  const qrPairingRef = useRef(false);
   const myNameRef = useRef(myName);
   myNameRef.current = myName;
   const autoStartedNativeRef = useRef(false);
@@ -258,7 +272,8 @@ export function App() {
   );
 
   const loadHub = useCallback(async () => {
-    if (!baseUrl) {
+    const requestedBaseUrl = baseUrl;
+    if (!requestedBaseUrl) {
       if (isNative && !autoStartedNativeRef.current) {
         autoStartedNativeRef.current = true;
         await startLocalApkReceiver(true);
@@ -267,18 +282,15 @@ export function App() {
     }
 
     try {
-      const info = await fetchServerInfo(baseUrl, token, {
+      const info = await fetchServerInfo(requestedBaseUrl, token, {
         clientId,
         name: myNameRef.current,
         platform: detectClientPlatform()
       });
+      if (activeBaseUrlRef.current !== requestedBaseUrl) return;
       if (info.hostToken && !token) {
         setToken(info.hostToken);
-        try {
-          sessionStorage.setItem('tactiledrop-token', info.hostToken);
-        } catch {
-          // Ignore
-        }
+        persistSessionToken(info.hostToken);
       }
 
       if (initialSyncDoneRef.current && info.supportsWebSocket === false) {
@@ -325,23 +337,22 @@ export function App() {
       if (needsAuth) {
         if (token) {
           setToken(null);
-          try {
-            sessionStorage.removeItem('tactiledrop-token');
-          } catch {
-            // Ignore
-          }
+          clearSessionToken();
+        }
+        if (transferModeRef.current !== 'offline' || qrPairingRef.current) {
+          return;
         }
         const urlPin = new URLSearchParams(window.location.search).get('pin');
         if (urlPin) {
           try {
             const verified = await verifyPairingPin(
-              baseUrl,
+              requestedBaseUrl,
               urlPin,
               myNameRef.current,
               detectClientPlatform()
             );
             setToken(verified.token);
-            sessionStorage.setItem('tactiledrop-token', verified.token);
+            persistSessionToken(verified.token);
             window.history.replaceState({}, '', window.location.pathname);
             notify('Terhubung otomatis lewat QR Code!');
             return;
@@ -349,7 +360,7 @@ export function App() {
             // Fall back to manual PIN dialog
           }
         }
-        if (pinDialogRef.current && !pinDialogRef.current.open) {
+        if (!scannerOpenRef.current && pinDialogRef.current && !pinDialogRef.current.open) {
           pinDialogRef.current.showModal();
         }
       }
@@ -394,7 +405,13 @@ export function App() {
 
   useEffect(() => {
     loadHub();
-  }, [loadHub]);
+  }, [loadHub, hubRefreshTick]);
+
+  useEffect(() => {
+    if (transferMode === 'online' && pinDialogRef.current?.open) {
+      pinDialogRef.current.close();
+    }
+  }, [transferMode]);
 
   const activeApproval = approvalQueue[0] ?? null;
   useEffect(() => {
@@ -1078,6 +1095,14 @@ export function App() {
     setColorScheme(systemMatches ? 'light dark' : target);
   }
 
+  function openQrScanner() {
+    if (pinDialogRef.current?.open) {
+      pinDialogRef.current.close();
+    }
+    setPinError('');
+    setScannerOpen(true);
+  }
+
   function handleConnectSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -1090,12 +1115,8 @@ export function App() {
       setTransferMode('offline');
       setBaseUrl(trimmed);
       setToken(null);
-      try {
-        localStorage.setItem('tactiledrop-hub-url', trimmed);
-        sessionStorage.removeItem('tactiledrop-token');
-      } catch {
-        // Ignore
-      }
+      persistHubUrl(trimmed);
+      clearSessionToken();
       notify(`Menghubungkan ke ${trimmed}`);
     } else {
       notify('Identitas perangkat diperbarui.');
@@ -1104,6 +1125,12 @@ export function App() {
   }
 
   async function handleQrScanned(payload: ParsedJoinQrPayload) {
+    if (pinDialogRef.current?.open) {
+      pinDialogRef.current.close();
+    }
+    setPinError('');
+    setPinInput('');
+
     if (payload.kind === 'online') {
       setTransferMode('online');
       setOnlineRoomCode(payload.roomCode);
@@ -1113,46 +1140,38 @@ export function App() {
       return;
     }
 
-    setTransferMode('offline');
-    explicitRemoteConnectRef.current = true;
-    setBaseUrl(payload.hubUrl);
-    setHubUrlInput(payload.hubUrl);
+    qrPairingRef.current = true;
     try {
-      localStorage.setItem('tactiledrop-hub-url', payload.hubUrl);
-    } catch {
-      // Ignore storage error
-    }
+      const result = await resolveOfflineQrPairing(payload, {
+        verifyPin: (hubUrl, pin) =>
+          verifyPairingPin(hubUrl, pin, myName, detectClientPlatform())
+      });
 
-    if (payload.pin) {
-      try {
-        const verified = await verifyPairingPin(
-          payload.hubUrl,
-          payload.pin,
-          myName,
-          detectClientPlatform()
-        );
-        setToken(verified.token);
-        try {
-          sessionStorage.setItem('tactiledrop-token', verified.token);
-        } catch {
-          // Ignore storage error
-        }
-        selectTab('files');
-        notify('Terhubung otomatis lewat Scan QR!');
-        return;
-      } catch {
-        // Fall through to clear old token and prompt PIN if needed
+      const needsExplicitReload = result.hubUrl === baseUrl && result.token === token;
+      activeBaseUrlRef.current = result.hubUrl;
+      qrPairingRef.current = false;
+
+      setTransferMode('offline');
+      explicitRemoteConnectRef.current = true;
+      setToken(result.token);
+      setBaseUrl(result.hubUrl);
+      setHubUrlInput(result.hubUrl);
+      selectTab('files');
+
+      if (needsExplicitReload) {
+        setHubRefreshTick((t) => t + 1);
       }
-    }
 
-    setToken(null);
-    try {
-      sessionStorage.removeItem('tactiledrop-token');
-    } catch {
-      // Ignore
+      if (result.autoPaired) {
+        notify('Terhubung otomatis lewat Scan QR!');
+      } else if (result.pinRejected) {
+        notify('PIN QR tidak cocok atau kedaluwarsa. Masukkan PIN dari layar Desktop.');
+      } else {
+        notify(`Menghubungkan ke ${result.hubUrl}`);
+      }
+    } finally {
+      qrPairingRef.current = false;
     }
-    selectTab('files');
-    notify(`Menghubungkan ke ${payload.hubUrl}`);
   }
 
   const peerCount =
@@ -1198,7 +1217,7 @@ export function App() {
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => setScannerOpen(true)}
+              onClick={openQrScanner}
               aria-label="Scan QR Code dengan kamera"
             >
               <ScanLine size={14} aria-hidden="true" />
@@ -1386,11 +1405,8 @@ export function App() {
                     setBaseUrl(target.url);
                     setHubUrlInput(target.url);
                     setToken(null);
-                    try {
-                      localStorage.setItem('tactiledrop-hub-url', target.url);
-                    } catch {
-                      // Ignore
-                    }
+                    clearSessionToken();
+                    persistHubUrl(target.url);
                     selectTab('files');
                     notify(`Menghubungkan ke ${target.name}...`);
                     return;
@@ -1490,13 +1506,18 @@ export function App() {
       </main>
 
       {/* PIN Verification Native Modal */}
-      <dialog ref={pinDialogRef} className="tactile-dialog" aria-labelledby="pin-dialog-title">
+      <dialog
+        ref={pinDialogRef}
+        className="tactile-dialog"
+        aria-labelledby="pin-dialog-title"
+        onClose={() => setPinError('')}
+      >
         <h2 id="pin-dialog-title" className="dialog-title">
           <Lock size={17} style={{ verticalAlign: 'text-bottom', marginRight: '6px' }} aria-hidden="true" />
           Masukkan PIN Pairing
         </h2>
         <p className="panel-kicker">
-          Ketik 6-digit PIN yang tampil di layar Desktop (atau scan QR Code).
+          Ketik 6-digit PIN yang tampil di layar Desktop, atau scan ulang QR Code.
         </p>
         <form onSubmit={handlePinSubmit}>
           <input
@@ -1516,6 +1537,21 @@ export function App() {
             </p>
           )}
           <div className="dialog-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => pinDialogRef.current?.close()}
+            >
+              Tutup
+            </button>
+            <button
+              type="button"
+              className="btn btn-subtle"
+              onClick={openQrScanner}
+            >
+              <ScanLine size={14} aria-hidden="true" />
+              Scan QR
+            </button>
             <button type="submit" className="btn btn-primary">
               Hubungkan
             </button>
