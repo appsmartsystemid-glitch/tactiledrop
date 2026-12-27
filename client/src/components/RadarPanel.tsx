@@ -1,5 +1,6 @@
 import { Laptop, Radio, RefreshCw, Smartphone, Wifi } from 'lucide-react';
 import type { RadarPeer, WebPeer } from '../lib/api';
+import { normalizeLanIp, resolveVisibleOfflinePeers } from '../lib/format';
 
 export interface SelectedTarget {
   kind: 'hub' | 'web-peer' | 'native-peer';
@@ -16,6 +17,7 @@ interface RadarPanelProps {
   nativeRunning: boolean;
   radarPeers: RadarPeer[];
   webPeers: WebPeer[];
+  selfLanIp?: string | null;
   selectedTarget: SelectedTarget;
   onSelectTarget: (target: SelectedTarget) => void;
   onRefresh: () => void;
@@ -38,14 +40,20 @@ export function RadarPanel({
   nativeRunning,
   radarPeers,
   webPeers,
+  selfLanIp,
   selectedTarget,
   onSelectTarget,
   onRefresh,
   onToggleNativeHost,
   onReturnToSelfHost
 }: RadarPanelProps) {
-  const otherWebPeers = webPeers.filter((peer) => peer.id !== currentClientId);
-  const totalNearby = radarPeers.length + otherWebPeers.length;
+  const { webPeers: otherWebPeers, radarPeers: visibleRadarPeers } = resolveVisibleOfflinePeers({
+    webPeers,
+    radarPeers,
+    currentClientId,
+    selfLanIp
+  });
+  const totalNearby = visibleRadarPeers.length + otherWebPeers.length;
 
   return (
     <div aria-labelledby="radar-heading">
@@ -153,15 +161,15 @@ export function RadarPanel({
                 </div>
                 <div className="peer-text">
                   <div className="peer-name">{peer.name}</div>
-                  <div className="peer-sub mono">{peer.ip.replace('::ffff:', '')}</div>
+                  <div className="peer-sub mono">{normalizeLanIp(peer.ip)}</div>
                 </div>
               </div>
-              <span className="status-pill">Browser</span>
+              <span className="status-pill live">Terhubung</span>
             </button>
           </li>
         ))}
 
-        {radarPeers.map((peer) => (
+        {visibleRadarPeers.map((peer) => (
           <li key={`native-${peer.deviceId}`}>
             <button
               type="button"

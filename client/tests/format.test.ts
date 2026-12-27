@@ -5,7 +5,8 @@ import {
   formatBytes,
   formatOnlineRoomInviteText,
   formatSpeed,
-  parseJoinQrPayload
+  parseJoinQrPayload,
+  resolveVisibleOfflinePeers
 } from '../src/lib/format.ts';
 
 test('formatBytes formats sizes across units accurately', () => {
@@ -65,5 +66,30 @@ test('formatOnlineRoomInviteText formats web URL or app deep link cleanly', () =
   assert.equal(
     formatOnlineRoomInviteText('ab12cd', 'hayyandrop://online?room=AB12CD'),
     'Gabung Ruang Online HayyanDrop!\nKode Ruang: AB12CD\nBuka aplikasi: hayyandrop://online?room=AB12CD'
+  );
+});
+
+test('resolveVisibleOfflinePeers merges duplicate Browser and Direct entries for the same IP with Browser priority', () => {
+  const result = resolveVisibleOfflinePeers({
+    currentClientId: 'self-id',
+    selfLanIp: '10.84.191.50',
+    webPeers: [
+      { id: 'self-id', ip: '::ffff:10.84.191.50', name: 'HP Saya' },
+      { id: 'hp-web-1', ip: '::ffff:10.84.191.21', name: 'HP Android' }
+    ],
+    radarPeers: [
+      { deviceId: 'self-radar', address: '10.84.191.50', name: 'HP Saya' },
+      { deviceId: 'hp-radar-1', address: '10.84.191.21', name: 'HP Android' },
+      { deviceId: 'hp-radar-2', address: '10.84.191.99', name: 'HP Teman' }
+    ]
+  });
+
+  assert.deepEqual(
+    result.webPeers.map((w) => w.id),
+    ['hp-web-1']
+  );
+  assert.deepEqual(
+    result.radarPeers.map((r) => r.deviceId),
+    ['hp-radar-2']
   );
 });

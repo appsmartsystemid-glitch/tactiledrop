@@ -103,6 +103,41 @@ export type ParsedJoinQrPayload =
       hubUrl?: string;
     };
 
+export function normalizeLanIp(ip: string): string {
+  return ip.trim().replace(/^::ffff:/i, '');
+}
+
+export function resolveVisibleOfflinePeers<
+  TW extends { id: string; ip: string },
+  TR extends { deviceId: string; address: string }
+>(params: {
+  webPeers: TW[];
+  radarPeers: TR[];
+  currentClientId: string;
+  selfLanIp?: string | null;
+}): {
+  webPeers: TW[];
+  radarPeers: TR[];
+} {
+  const otherWebPeers = params.webPeers.filter((peer) => peer.id !== params.currentClientId);
+  const webIps = new Set(
+    otherWebPeers.map((peer) => normalizeLanIp(peer.ip)).filter(Boolean)
+  );
+  const selfIp = params.selfLanIp ? normalizeLanIp(params.selfLanIp) : '';
+
+  const dedupedRadarPeers = params.radarPeers.filter((peer) => {
+    const peerIp = normalizeLanIp(peer.address);
+    if (!peerIp) return true;
+    if (selfIp && peerIp === selfIp) return false;
+    return !webIps.has(peerIp);
+  });
+
+  return {
+    webPeers: otherWebPeers,
+    radarPeers: dedupedRadarPeers
+  };
+}
+
 export function normalizeRoomCode(raw: string): string {
   return raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
 }

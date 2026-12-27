@@ -41,7 +41,9 @@ import {
   detectClientPlatform,
   formatBytes,
   getDefaultDeviceLabel,
+  normalizeLanIp,
   normalizeRoomCode,
+  resolveVisibleOfflinePeers,
   type ParsedJoinQrPayload
 } from './lib/format';
 import {
@@ -62,6 +64,7 @@ import {
   consumePendingNativeOnlineRoom,
   consumePendingNativeShare,
   discardNativeSharedFiles,
+  getNativeStatus,
   isCapacitorNative,
   listenNativeIncomingShares,
   listenNativeOnlineRoomLinks,
@@ -188,6 +191,7 @@ export function App() {
   const [mobileTab, setMobileTab] = useState<'files' | 'text' | 'connect'>('files');
 
   const [nativeRunning, setNativeRunning] = useState(false);
+  const [nativeLocalIp, setNativeLocalIp] = useState<string | null>(null);
   const [folderDraft, setFolderDraft] = useState('');
   const [folderError, setFolderError] = useState('');
   const [approvalQueue, setApprovalQueue] = useState<IncomingApprovalRequest[]>([]);
@@ -273,6 +277,7 @@ export function App() {
       const status = await startNativeHost(myNameRef.current);
       if (status?.running) {
         setNativeRunning(true);
+        if (status.localIp) setNativeLocalIp(status.localIp);
         const localHub = `http://127.0.0.1:${status.port}`;
         setBaseUrl(localHub);
         setHubUrlInput(localHub);
@@ -636,6 +641,13 @@ export function App() {
     }).then((unsub) => {
       if (active) removeShareListener = unsub;
       else unsub();
+    });
+
+    void getNativeStatus().then((st) => {
+      if (active && st?.running) {
+        setNativeRunning(true);
+        if (st.localIp) setNativeLocalIp(st.localIp);
+      }
     });
 
     const timer = window.setInterval(async () => {
@@ -1224,11 +1236,42 @@ export function App() {
     }
   }
 
+  const visibleOfflinePeers = useMemo(
+    () =>
+      resolveVisibleOfflinePeers({
+        webPeers: serverInfo?.webPeers ?? [],
+        radarPeers: serverInfo?.radarPeers ?? [],
+        currentClientId: clientId,
+        selfLanIp: nativeLocalIp
+      }),
+    [clientId, nativeLocalIp, serverInfo?.radarPeers, serverInfo?.webPeers]
+  );
+
+  useEffect(() => {
+    if (selectedTarget.kind !== 'native-peer' || !selectedTarget.url) return;
+    const stillInRadar = visibleOfflinePeers.radarPeers.some((p) => p.url === selectedTarget.url);
+    if (stillInRadar) return;
+    try {
+      const targetIp = normalizeLanIp(new URL(selectedTarget.url).hostname);
+      const matchedWeb = visibleOfflinePeers.webPeers.find(
+        (w) => normalizeLanIp(w.ip) === targetIp
+      );
+      if (matchedWeb) {
+        setSelectedTarget({
+          kind: 'web-peer',
+          id: matchedWeb.id,
+          name: matchedWeb.name
+        });
+      }
+    } catch {
+      // Ignore invalid URL
+    }
+  }, [selectedTarget, visibleOfflinePeers.radarPeers, visibleOfflinePeers.webPeers]);
+
   const peerCount =
     transferMode === 'online'
       ? onlinePeers.length
-      : (serverInfo?.radarPeers.length ?? 0) +
-        (serverInfo?.webPeers.filter((p) => p.id !== clientId).length ?? 0);
+      : visibleOfflinePeers.radarPeers.length + visibleOfflinePeers.webPeers.length;
   const connectionReady =
     transferMode === 'online'
       ? onlineStatus === 'connected'
@@ -1505,6 +1548,7 @@ export function App() {
                 nativeRunning={nativeRunning}
                 radarPeers={serverInfo?.radarPeers ?? []}
                 webPeers={serverInfo?.webPeers ?? []}
+                selfLanIp={nativeLocalIp}
                 selectedTarget={selectedTarget}
                 onSelectTarget={(target) => {
                   if (
@@ -1608,12 +1652,12 @@ export function App() {
               {needsOfflineTargetForShare ? (
                 <>
                   <p className="panel-kicker" style={{ margin: 0 }}>
-                    {(serverInfo?.radarPeers.length ?? 0) > 0
+                    {visibleOfflinePeers.radarPeers.length > 0
                       ? 'Pilih PC (HayyanDrop.bat) atau HP tujuan untuk mengirim:'
                       : 'Belum terhubung ke PC (HayyanDrop.bat) atau HP lain. Scan QR PC atau gunakan Mode Online:'}
                   </p>
                   <div className="share-inbox-actions">
-                    {(serverInfo?.radarPeers ?? []).map((peer) => (
+                    {visibleOfflinePeers.radarPeers.map((peer) => (
                       <button
                         key={peer.deviceId}
                         type="button"
@@ -1627,7 +1671,7 @@ export function App() {
                     ))}
                     <button
                       type="button"
-                      className={`btn ${(serverInfo?.radarPeers.length ?? 0) > 0 ? 'btn-subtle' : 'btn-primary'} btn-sm`}
+                      className={`btn ${visibleOfflinePeers.radarPeers.length > 0 ? 'btn-subtle' : 'btn-primary'} btn-sm`}
                       onClick={openQrScanner}
                     >
                       <ScanLine size={14} aria-hidden="true" />
