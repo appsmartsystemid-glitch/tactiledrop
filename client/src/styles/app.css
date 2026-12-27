@@ -1320,3 +1320,364 @@ dialog.tactile-dialog::backdrop {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* Timestamp Camera Studio Dialog */
+dialog.tactile-dialog.ts-camera-dialog {
+  max-width: min(980px, calc(100% - 20px));
+  width: 100%;
+  padding: 18px;
+}
+
+.ts-studio-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.ts-stage-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ts-viewport {
+  position: relative;
+  width: 100%;
+  min-height: 220px;
+  max-height: 58dvh;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-md);
+  background: #141311;
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.ts-preview-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.ts-viewport-badges {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.ts-badge {
+  font-size: 0.69rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgb(20 19 17 / 0.72);
+  color: #FAF9F6;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  backdrop-filter: blur(4px);
+}
+
+.ts-capture-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ts-shutter-btn {
+  flex: 1 1 140px;
+}
+
+.ts-live-readout {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-stone);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ts-readout-line {
+  font-size: 0.79rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.ts-readout-note {
+  font-size: 0.77rem;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.ts-controls-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ts-tabs {
+  width: 100%;
+  display: flex;
+}
+
+.ts-tabs .seg-btn {
+  flex: 1 1 0;
+  padding: 6px 8px;
+  font-size: 0.77rem;
+  white-space: nowrap;
+}
+
+.ts-mini-seg .seg-btn {
+  min-block-size: 30px;
+  padding: 4px 9px;
+  font-size: 0.74rem;
+}
+
+.ts-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ts-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-stone);
+  min-width: 0;
+}
+
+.ts-section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.ts-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ts-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ts-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ts-field label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.ts-input {
+  width: 100%;
+  min-width: 0;
+  min-block-size: 38px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-stone);
+  background: var(--bg-surface);
+  font-size: max(0.88rem, 14px);
+}
+
+.ts-check-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.ts-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ts-check-chip input[type='checkbox'],
+.ts-line-row input[type='checkbox'] {
+  accent-color: var(--accent-primary);
+  inline-size: 16px;
+  block-size: 16px;
+  cursor: pointer;
+  flex: none;
+}
+
+.ts-lines-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ts-line-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ts-line-row .ts-input {
+  flex: 1 1 auto;
+}
+
+.ts-pill-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.ts-ratio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ts-choice-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  text-align: left;
+}
+
+.ts-ratio-row .ts-choice-btn,
+.ts-pill-grid .ts-choice-btn {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ts-choice-btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.ts-range {
+  width: 100%;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.ts-value-badge {
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-stone);
+}
+
+.ts-swatch-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1px solid rgb(0 0 0 / 0.25);
+  flex: none;
+}
+
+.ts-color-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ts-color-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 2px solid var(--border-strong);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.ts-color-btn[aria-pressed='true'] {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.ts-color-picker-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.ts-color-picker-label input[type='color'] {
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-stone);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+@media (max-width: 860px) {
+  dialog.tactile-dialog.ts-camera-dialog {
+    padding: 14px;
+    max-width: calc(100% - 14px);
+    max-height: calc(100dvh - 14px);
+  }
+
+  .ts-studio-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .ts-viewport {
+    max-height: 44dvh;
+    min-height: 180px;
+  }
+
+  .ts-input {
+    font-size: max(1rem, 16px);
+  }
+}
+
+@media (max-width: 480px) {
+  .ts-grid-2,
+  .ts-pill-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ts-tabs .seg-btn {
+    font-size: 0.72rem;
+    padding: 6px 5px;
+    gap: 4px;
+  }
+}

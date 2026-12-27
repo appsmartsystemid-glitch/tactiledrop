@@ -79,6 +79,7 @@ import { OnlinePanel } from './components/OnlinePanel';
 import { PairingDock } from './components/PairingDock';
 import { QrScannerDialog } from './components/QrScannerDialog';
 import { RadarPanel, type SelectedTarget } from './components/RadarPanel';
+import { TimestampCameraDialog } from './components/TimestampCameraDialog';
 import { TransferStage } from './components/TransferStage';
 import { WaClipboardCard } from './components/WaClipboardCard';
 
@@ -202,6 +203,7 @@ export function App() {
   const [pinError, setPinError] = useState('');
   const [shuttingDown, setShuttingDown] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [timestampCameraOpen, setTimestampCameraOpen] = useState(false);
   const [pendingShare, setPendingShare] = useState<IncomingSharePayload | null>(null);
   const [sendingPendingShare, setSendingPendingShare] = useState(false);
   const [injectedWaDraft, setInjectedWaDraft] = useState<{ key: number; text: string } | null>(null);
@@ -1767,6 +1769,7 @@ export function App() {
               onOpenFolderExplorer={handleOpenFolderExplorer}
               onUploadFiles={handleUploadFiles}
               onDeleteFile={handleDeleteFile}
+              onOpenTimestampCamera={() => setTimestampCameraOpen(true)}
               onNotify={notify}
               fileInputRef={fileInputRef}
               mediaInputRef={mediaInputRef}
@@ -2073,6 +2076,15 @@ export function App() {
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onScanned={handleQrScanned}
+      />
+
+      {/* Camera Timestamp Modal (Live Camera + Photo Stamp Studio) */}
+      <TimestampCameraDialog
+        open={timestampCameraOpen}
+        targetName={activeTargetName}
+        onClose={() => setTimestampCameraOpen(false)}
+        onSendFile={(file) => handleUploadFiles([file])}
+        onNotify={notify}
       />
 
       {/* Toast Live Region */}

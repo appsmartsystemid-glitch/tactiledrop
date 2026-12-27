@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Archive,
+  Camera,
   Download,
   File as FileIcon,
   FileText,
@@ -38,6 +39,7 @@ interface TransferStageProps {
   onOpenFolderExplorer: () => Promise<void>;
   onUploadFiles: (files: File[]) => Promise<void | boolean>;
   onDeleteFile: (id: string) => Promise<void>;
+  onOpenTimestampCamera?: () => void;
   onNotify?: (msg: string) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   mediaInputRef: React.RefObject<HTMLInputElement | null>;
@@ -72,6 +74,7 @@ export function TransferStage({
   onOpenFolderExplorer,
   onUploadFiles,
   onDeleteFile,
+  onOpenTimestampCamera,
   onNotify,
   fileInputRef,
   mediaInputRef
@@ -274,6 +277,17 @@ export function TransferStage({
             <FileIcon size={16} aria-hidden="true" />
             Pilih File
           </button>
+          {onOpenTimestampCamera && (
+            <button
+              type="button"
+              className="btn btn-subtle"
+              disabled={uploading || waitingApproval}
+              onClick={onOpenTimestampCamera}
+            >
+              <Camera size={16} aria-hidden="true" />
+              Kamera Timestamp
+            </button>
+          )}
         </div>
       </div>
 
