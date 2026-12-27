@@ -107,6 +107,26 @@ export function normalizeRoomCode(raw: string): string {
   return raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
 }
 
+const MAX_WA_URL_TEXT_LEN = 3800;
+
+export function buildWhatsAppShareUrl(text: string): { url: string; truncated: boolean } {
+  const cleaned = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
+  const truncated = cleaned.length > MAX_WA_URL_TEXT_LEN;
+  const snippet = truncated ? `${cleaned.slice(0, MAX_WA_URL_TEXT_LEN)}…` : cleaned;
+  return {
+    url: `https://wa.me/?text=${encodeURIComponent(snippet)}`,
+    truncated
+  };
+}
+
+export function formatOnlineRoomInviteText(roomCode: string, shareUrl?: string): string {
+  const cleanRoom = normalizeRoomCode(roomCode);
+  if (shareUrl && /^https?:\/\//i.test(shareUrl)) {
+    return `Gabung Ruang Online HayyanDrop (${cleanRoom}):\n${shareUrl}`;
+  }
+  return `Gabung Ruang Online HayyanDrop!\nKode Ruang: ${cleanRoom}\nBuka aplikasi: hayyandrop://online?room=${cleanRoom}`;
+}
+
 /**
  * Validates and extracts a local HayyanDrop offline hub URL (or online room QR)
  * from a scanned QR code while blocking unsafe URI schemes and arbitrary external links.

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatBytes, formatSpeed, parseJoinQrPayload } from '../src/lib/format.ts';
+import {
+  buildWhatsAppShareUrl,
+  formatBytes,
+  formatOnlineRoomInviteText,
+  formatSpeed,
+  parseJoinQrPayload
+} from '../src/lib/format.ts';
 
 test('formatBytes formats sizes across units accurately', () => {
   assert.equal(formatBytes(0), '0 B');
@@ -38,4 +44,26 @@ test('parseJoinQrPayload extracts valid offline/online QR payloads while blockin
   assert.equal(parseJoinQrPayload('javascript:alert(1)'), null);
   assert.equal(parseJoinQrPayload('https://evil.example.com/?pin=123456'), null);
   assert.equal(parseJoinQrPayload('not a valid url payload!!'), null);
+});
+
+test('buildWhatsAppShareUrl strips control chars and clips oversized text safely', () => {
+  const normal = buildWhatsAppShareUrl('Halo\x00 dari HayyanDrop\nBaris 2');
+  assert.equal(normal.truncated, false);
+  assert.equal(normal.url, 'https://wa.me/?text=Halo%20dari%20HayyanDrop%0ABaris%202');
+
+  const huge = buildWhatsAppShareUrl('a'.repeat(4200));
+  assert.equal(huge.truncated, true);
+  assert.ok(huge.url.startsWith('https://wa.me/?text='));
+  assert.ok(huge.url.length < 4000);
+});
+
+test('formatOnlineRoomInviteText formats web URL or app deep link cleanly', () => {
+  assert.equal(
+    formatOnlineRoomInviteText('ab12cd', 'https://hayyandrop.app/?online=AB12CD'),
+    'Gabung Ruang Online HayyanDrop (AB12CD):\nhttps://hayyandrop.app/?online=AB12CD'
+  );
+  assert.equal(
+    formatOnlineRoomInviteText('ab12cd', 'hayyandrop://online?room=AB12CD'),
+    'Gabung Ruang Online HayyanDrop!\nKode Ruang: AB12CD\nBuka aplikasi: hayyandrop://online?room=AB12CD'
+  );
 });

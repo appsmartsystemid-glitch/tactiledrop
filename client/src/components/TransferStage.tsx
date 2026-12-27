@@ -8,12 +8,18 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Music,
+  Share2,
   Trash2,
   UploadCloud
 } from 'lucide-react';
 import type { SharedFileItem, UploadProgressEvent } from '../lib/api';
 import { formatBytes, formatSpeed, formatTime } from '../lib/format';
-import { downloadNativeFile, isCapacitorNative, startNativeHost } from '../lib/nativeBridge';
+import {
+  downloadNativeFile,
+  isCapacitorNative,
+  shareFileToNativeWhatsApp,
+  startNativeHost
+} from '../lib/nativeBridge';
 
 interface TransferStageProps {
   files: SharedFileItem[];
@@ -72,8 +78,14 @@ export function TransferStage({
 }: TransferStageProps) {
   const [dragging, setDragging] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
   const dragDepth = useRef(0);
   const isNative = isCapacitorNative();
+  const isMobileWebShare =
+    !isNative &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    /Android|iPhone|iPad/i.test(navigator.userAgent);
 
   function handleDragEnter(e: React.DragEvent) {
     e.preventDefault();
@@ -118,24 +130,36 @@ export function TransferStage({
     return `${url}?token=${encodeURIComponent(token)}`;
   }
 
+  async function stageBlobOnNativeHost(blobUrl: string, file: SharedFileItem): Promise<string> {
+    const status = await startNativeHost('HayyanDrop');
+    const localPort = status?.port || 4747;
+    const blob = await fetch(blobUrl).then((r) => r.blob());
+    const form = new FormData();
+    form.append('file', blob, file.name);
+    const saveRes = await fetch(
+      `http://127.0.0.1:${localPort}/api/upload?senderName=${encodeURIComponent(file.senderName)}`,
+      { method: 'POST', body: form }
+    );
+    if (!saveRes.ok) {
+      throw new Error('Gagal menyimpan file ke penyimpanan HP.');
+    }
+    const payload = (await saveRes.json()) as {
+      uploaded?: Array<{ downloadUrl?: string }>;
+    };
+    const dlPath = payload.uploaded?.[0]?.downloadUrl;
+    if (!dlPath) {
+      throw new Error('Gagal menyiapkan tautan file lokal HP.');
+    }
+    return `http://127.0.0.1:${localPort}${dlPath}`;
+  }
+
   async function handleNativeDownload(file: SharedFileItem) {
     if (downloadingId === file.id) return;
     setDownloadingId(file.id);
     try {
       const href = buildDownloadHref(file);
       if (href.startsWith('blob:')) {
-        const status = await startNativeHost('HayyanDrop');
-        const localPort = status?.port || 4747;
-        const blob = await fetch(href).then((r) => r.blob());
-        const form = new FormData();
-        form.append('file', blob, file.name);
-        const saveRes = await fetch(
-          `http://127.0.0.1:${localPort}/api/upload?senderName=${encodeURIComponent(file.senderName)}`,
-          { method: 'POST', body: form }
-        );
-        if (!saveRes.ok) {
-          throw new Error('Gagal menyimpan file ke penyimpanan HP.');
-        }
+        await stageBlobOnNativeHost(href, file);
         onNotify?.(`${file.name} tersimpan di Downloads/HayyanDrop`);
       } else {
         const res = await downloadNativeFile(href, file.name);
@@ -145,6 +169,54 @@ export function TransferStage({
       onNotify?.(err instanceof Error ? err.message : 'Gagal mengunduh file ke HP.');
     } finally {
       setDownloadingId((prev) => (prev === file.id ? null : prev));
+    }
+  }
+
+  async function handleNativeShareToWa(file: SharedFileItem) {
+    if (sharingId === file.id) return;
+    setSharingId(file.id);
+    try {
+      const href = buildDownloadHref(file);
+      const httpUrl = href.startsWith('blob:')
+        ? await stageBlobOnNativeHost(href, file)
+        : href;
+      await shareFileToNativeWhatsApp({
+        url: httpUrl,
+        filename: file.name,
+        mimeType: file.mimeType
+      });
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Gagal membagikan file ke WhatsApp.');
+    } finally {
+      setSharingId((prev) => (prev === file.id ? null : prev));
+    }
+  }
+
+  async function handleMobileWebShareFile(file: SharedFileItem) {
+    if (sharingId === file.id) return;
+    setSharingId(file.id);
+    try {
+      const href = buildDownloadHref(file);
+      const blob = await fetch(href).then((r) => {
+        if (!r.ok) throw new Error('Gagal menyiapkan file.');
+        return r.blob();
+      });
+      const webFile = new File([blob], file.name, {
+        type: file.mimeType || blob.type || 'application/octet-stream'
+      });
+      if (navigator.canShare && !navigator.canShare({ files: [webFile] })) {
+        onNotify?.('Browser ini tidak mendukung berbagi file langsung — silakan tekan Unduh.');
+        return;
+      }
+      await navigator.share({
+        title: file.name,
+        files: [webFile]
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      onNotify?.(err instanceof Error ? err.message : 'Gagal membagikan file.');
+    } finally {
+      setSharingId((prev) => (prev === file.id ? null : prev));
     }
   }
 
@@ -312,27 +384,53 @@ export function TransferStage({
 
                   <div className="ledger-actions">
                     {isNative ? (
-                      <button
-                        type="button"
-                        className="btn btn-subtle btn-sm"
-                        disabled={downloadingId === file.id}
-                        onClick={() => handleNativeDownload(file)}
-                        aria-label={`Unduh ${file.name}`}
-                      >
-                        <Download size={14} aria-hidden="true" />
-                        {downloadingId === file.id ? 'Menyimpan...' : 'Unduh'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-subtle btn-sm"
+                          disabled={downloadingId === file.id}
+                          onClick={() => handleNativeDownload(file)}
+                          aria-label={`Unduh ${file.name}`}
+                        >
+                          <Download size={14} aria-hidden="true" />
+                          {downloadingId === file.id ? 'Menyimpan...' : 'Unduh'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-subtle btn-sm"
+                          disabled={sharingId === file.id}
+                          onClick={() => handleNativeShareToWa(file)}
+                          aria-label={`Bagikan ${file.name} ke WhatsApp`}
+                        >
+                          <Share2 size={14} aria-hidden="true" />
+                          {sharingId === file.id ? 'Menyiapkan...' : 'WA'}
+                        </button>
+                      </>
                     ) : (
-                      <a
-                        href={buildDownloadHref(file)}
-                        download={file.name}
-                        className="btn btn-subtle btn-sm"
-                        style={{ textDecoration: 'none' }}
-                        aria-label={`Unduh ${file.name}`}
-                      >
-                        <Download size={14} aria-hidden="true" />
-                        Unduh
-                      </a>
+                      <>
+                        <a
+                          href={buildDownloadHref(file)}
+                          download={file.name}
+                          className="btn btn-subtle btn-sm"
+                          style={{ textDecoration: 'none' }}
+                          aria-label={`Unduh ${file.name}`}
+                        >
+                          <Download size={14} aria-hidden="true" />
+                          Unduh
+                        </a>
+                        {isMobileWebShare && (
+                          <button
+                            type="button"
+                            className="btn btn-subtle btn-sm"
+                            disabled={sharingId === file.id}
+                            onClick={() => handleMobileWebShareFile(file)}
+                            aria-label={`Bagikan ${file.name}`}
+                          >
+                            <Share2 size={14} aria-hidden="true" />
+                            {sharingId === file.id ? 'Menyiapkan...' : 'Bagikan'}
+                          </button>
+                        )}
+                      </>
                     )}
                     <button
                       type="button"

@@ -1,15 +1,23 @@
 package id.tactiledrop.app;
 
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -44,13 +52,17 @@ import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -80,6 +92,24 @@ public class TactileLocalTransferPlugin extends Plugin {
 
     private static volatile String pendingOnlineRoom = null;
     private static volatile TactileLocalTransferPlugin activeInstance = null;
+    private static final ExecutorService SHARE_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final Object SHARE_LOCK = new Object();
+    private static JSONObject pendingSharePayload = null;
+    private static boolean sharePreparing = false;
+    private static final int MAX_SHARE_FILES = 50;
+    private static final int MAX_SHARE_TEXT_CHARS = 100_000;
+
+    private static class PendingShareStream {
+        final InputStream input;
+        final String name;
+        final String mimeType;
+
+        PendingShareStream(InputStream input, String name, String mimeType) {
+            this.input = input;
+            this.name = name;
+            this.mimeType = mimeType;
+        }
+    }
 
     @Override
     public void load() {
@@ -102,6 +132,180 @@ public class TactileLocalTransferPlugin extends Plugin {
         }
     }
 
+    public static void handleIncomingShareIntent(Context context, Intent intent) {
+        if (context == null || intent == null) return;
+        String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            return;
+        }
+
+        String rawText = intent.getStringExtra(Intent.EXTRA_TEXT);
+        if ((rawText == null || rawText.trim().isEmpty()) && intent.hasExtra(Intent.EXTRA_SUBJECT)) {
+            rawText = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+        }
+        final String safeText = sanitizeShareText(rawText);
+
+        Set<Uri> uris = new LinkedHashSet<>();
+        if (Intent.ACTION_SEND.equals(action)) {
+            Uri single = getParcelableUriExtra(intent, Intent.EXTRA_STREAM);
+            if (single != null) uris.add(single);
+        } else {
+            ArrayList<Uri> multi = getParcelableUriListExtra(intent, Intent.EXTRA_STREAM);
+            if (multi != null) {
+                for (Uri u : multi) {
+                    if (u != null) uris.add(u);
+                }
+            }
+        }
+        if (uris.isEmpty() && intent.getClipData() != null) {
+            ClipData clip = intent.getClipData();
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        }
+
+        // Open streams immediately while Intent read permissions are active
+        ContentResolver resolver = context.getContentResolver();
+        List<PendingShareStream> streams = new ArrayList<>();
+        for (Uri uri : uris) {
+            if (streams.size() >= MAX_SHARE_FILES) break;
+            try {
+                InputStream in = resolver.openInputStream(uri);
+                if (in == null) continue;
+                String mime = resolver.getType(uri);
+                if (mime == null || mime.trim().isEmpty()) {
+                    mime = intent.getType() != null ? intent.getType() : "application/octet-stream";
+                }
+                String displayName = queryUriDisplayName(resolver, uri, mime);
+                streams.add(new PendingShareStream(in, displayName, mime));
+            } catch (Exception ignored) {
+                // Skip unreadable URIs safely
+            }
+        }
+
+        if (safeText.isEmpty() && streams.isEmpty()) {
+            return;
+        }
+
+        final Context appCtx = context.getApplicationContext();
+        synchronized (SHARE_LOCK) {
+            sharePreparing = true;
+        }
+
+        SHARE_EXECUTOR.execute(() -> {
+            JSONArray fileEntries = new JSONArray();
+            try {
+                File inboxDir = new File(appCtx.getCacheDir(), "shared_inbox");
+                if (!inboxDir.exists()) inboxDir.mkdirs();
+                cleanupOldCacheFiles(inboxDir, 2 * 60 * 60 * 1000L);
+
+                for (PendingShareStream entry : streams) {
+                    String safeName = sanitizeFilenameStatic(entry.name);
+                    File destFile = resolveUniqueFileStatic(inboxDir, safeName);
+                    try (InputStream in = new BufferedInputStream(entry.input, 65536);
+                         OutputStream out = new BufferedOutputStream(new FileOutputStream(destFile), 65536)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            out.write(buf, 0, n);
+                        }
+                    } catch (Exception ignored) {
+                        if (destFile.exists()) destFile.delete();
+                        continue;
+                    }
+
+                    JSONObject meta = new JSONObject();
+                    meta.put("name", destFile.getName());
+                    meta.put("mimeType", entry.mimeType);
+                    meta.put("size", destFile.length());
+                    meta.put("localPath", destFile.getAbsolutePath());
+                    fileEntries.put(meta);
+                }
+
+                JSONObject payload = new JSONObject();
+                payload.put("text", safeText);
+                payload.put("files", fileEntries);
+
+                synchronized (SHARE_LOCK) {
+                    pendingSharePayload = payload;
+                    sharePreparing = false;
+                    SHARE_LOCK.notifyAll();
+                }
+
+                TactileLocalTransferPlugin inst = activeInstance;
+                if (inst != null) {
+                    inst.notifyListeners("incomingShare", JSObject.fromJSONObject(payload), true);
+                }
+            } catch (Exception ignored) {
+                synchronized (SHARE_LOCK) {
+                    sharePreparing = false;
+                    SHARE_LOCK.notifyAll();
+                }
+            } finally {
+                for (PendingShareStream entry : streams) {
+                    try { entry.input.close(); } catch (Exception ignored) {}
+                }
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Uri getParcelableUriExtra(Intent intent, String key) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra(key, Uri.class);
+        }
+        return intent.getParcelableExtra(key);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static ArrayList<Uri> getParcelableUriListExtra(Intent intent, String key) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableArrayListExtra(key, Uri.class);
+        }
+        return intent.getParcelableArrayListExtra(key);
+    }
+
+    private static String queryUriDisplayName(ContentResolver resolver, Uri uri, String mime) {
+        String name = null;
+        try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) name = cursor.getString(idx);
+            }
+        } catch (Exception ignored) {}
+        if (name == null || name.trim().isEmpty()) {
+            String last = uri.getLastPathSegment();
+            name = (last != null && !last.trim().isEmpty()) ? last : "shared-file";
+        }
+        if (!name.contains(".") && mime != null) {
+            String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
+            if (ext != null && !ext.isEmpty()) {
+                name = name + "." + ext;
+            }
+        }
+        return name;
+    }
+
+    private static String sanitizeShareText(String raw) {
+        if (raw == null) return "";
+        String clean = raw.replaceAll("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]", "").trim();
+        return clean.length() > MAX_SHARE_TEXT_CHARS
+            ? clean.substring(0, MAX_SHARE_TEXT_CHARS)
+            : clean;
+    }
+
+    private static void cleanupOldCacheFiles(File dir, long maxAgeMs) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        long cutoff = System.currentTimeMillis() - maxAgeMs;
+        for (File child : children) {
+            if (child.isFile() && child.lastModified() < cutoff) {
+                try { child.delete(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
     @PluginMethod
     public void consumePendingOnlineRoom(PluginCall call) {
         String room = pendingOnlineRoom;
@@ -109,6 +313,189 @@ public class TactileLocalTransferPlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("roomCode", room);
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void consumePendingShare(PluginCall call) {
+        executor.execute(() -> {
+            JSONObject taken = null;
+            synchronized (SHARE_LOCK) {
+                long deadline = System.currentTimeMillis() + 15_000L;
+                while (sharePreparing && System.currentTimeMillis() < deadline) {
+                    try {
+                        SHARE_LOCK.wait(500);
+                    } catch (InterruptedException ignored) {
+                        break;
+                    }
+                }
+                taken = pendingSharePayload;
+                pendingSharePayload = null;
+            }
+            if (taken == null) {
+                JSObject empty = new JSObject();
+                empty.put("text", "");
+                empty.put("files", new JSArray());
+                call.resolve(empty);
+                return;
+            }
+            try {
+                call.resolve(JSObject.fromJSONObject(taken));
+            } catch (Exception err) {
+                JSObject empty = new JSObject();
+                empty.put("text", "");
+                empty.put("files", new JSArray());
+                call.resolve(empty);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void discardSharedFiles(PluginCall call) {
+        JSArray paths = call.getArray("paths");
+        if (paths != null) {
+            try {
+                File inboxDir = new File(getContext().getCacheDir(), "shared_inbox");
+                String rootCanonical = inboxDir.getCanonicalPath() + File.separator;
+                for (int i = 0; i < paths.length(); i++) {
+                    String rawPath = paths.optString(i, "");
+                    if (rawPath.isEmpty()) continue;
+                    File target = new File(rawPath);
+                    if (target.getCanonicalPath().startsWith(rootCanonical) && target.isFile()) {
+                        target.delete();
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        JSObject res = new JSObject();
+        res.put("cleared", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void shareToExternal(PluginCall call) {
+        String rawText = call.getString("text");
+        String rawUrl = call.getString("url");
+        String rawFilename = call.getString("filename");
+        String rawMime = call.getString("mimeType");
+        boolean targetWhatsApp = Boolean.TRUE.equals(call.getBoolean("targetWhatsApp", false));
+        String safeText = sanitizeShareText(rawText);
+
+        if ((rawUrl == null || rawUrl.trim().isEmpty()) && safeText.isEmpty()) {
+            call.reject("Tidak ada konten untuk dibagikan.");
+            return;
+        }
+
+        executor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                if (rawUrl != null && !rawUrl.trim().isEmpty()) {
+                    URL url = new URL(rawUrl.trim());
+                    String proto = url.getProtocol().toLowerCase(Locale.ROOT);
+                    if (!"http".equals(proto) && !"https".equals(proto)) {
+                        call.reject("Skema URL tidak didukung.");
+                        return;
+                    }
+
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(10_000);
+                    conn.setReadTimeout(60_000);
+                    conn.setRequestMethod("GET");
+                    int code = conn.getResponseCode();
+                    if (code < 200 || code >= 300) {
+                        call.reject("Gagal menyiapkan file untuk dibagikan (HTTP " + code + ").");
+                        return;
+                    }
+
+                    String disposition = conn.getHeaderField("Content-Disposition");
+                    String contentType = conn.getContentType();
+                    String candidateName = rawFilename != null && !rawFilename.trim().isEmpty()
+                        ? rawFilename.trim()
+                        : URLUtil.guessFileName(rawUrl, disposition, contentType);
+                    String safeName = sanitizeFilenameStatic(candidateName);
+
+                    File outDir = new File(getContext().getCacheDir(), "shared_out");
+                    if (!outDir.exists()) outDir.mkdirs();
+                    cleanupOldCacheFiles(outDir, 60 * 60 * 1000L);
+                    File outFile = resolveUniqueFileStatic(outDir, safeName);
+
+                    try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
+                         OutputStream out = new BufferedOutputStream(new FileOutputStream(outFile), 65536)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            out.write(buf, 0, n);
+                        }
+                    }
+
+                    String resolvedMime = (rawMime != null && !rawMime.trim().isEmpty())
+                        ? rawMime.trim()
+                        : guessMimeType(safeName);
+                    Uri contentUri = FileProvider.getUriForFile(
+                        getContext(),
+                        getContext().getPackageName() + ".fileprovider",
+                        outFile
+                    );
+                    shareIntent.setType(resolvedMime);
+                    shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                    shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (!safeText.isEmpty()) {
+                        shareIntent.putExtra(Intent.EXTRA_TEXT, safeText);
+                    }
+                } else {
+                    shareIntent.setType("text/plain");
+                    shareIntent.putExtra(Intent.EXTRA_TEXT, safeText);
+                }
+
+                String waPackage = targetWhatsApp ? findWhatsAppPackage(getContext()) : null;
+                getBridge().executeOnMainThread(() -> {
+                    try {
+                        if (waPackage != null) {
+                            Intent direct = new Intent(shareIntent);
+                            direct.setPackage(waPackage);
+                            getActivity().startActivity(direct);
+                        } else {
+                            getActivity().startActivity(
+                                Intent.createChooser(shareIntent, "Bagikan ke WhatsApp / Aplikasi")
+                            );
+                        }
+                        JSObject res = new JSObject();
+                        res.put("shared", true);
+                        call.resolve(res);
+                    } catch (ActivityNotFoundException notFound) {
+                        try {
+                            shareIntent.setPackage(null);
+                            getActivity().startActivity(
+                                Intent.createChooser(shareIntent, "Bagikan ke WhatsApp / Aplikasi")
+                            );
+                            JSObject res = new JSObject();
+                            res.put("shared", true);
+                            call.resolve(res);
+                        } catch (Exception err) {
+                            call.reject("Tidak ada aplikasi tujuan untuk berbagi.");
+                        }
+                    } catch (Exception err) {
+                        call.reject(err.getMessage() != null ? err.getMessage() : "Gagal membuka menu berbagi.");
+                    }
+                });
+            } catch (Exception err) {
+                call.reject(err.getMessage() != null ? err.getMessage() : "Gagal membagikan konten.");
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    private static String findWhatsAppPackage(Context context) {
+        PackageManager pm = context.getPackageManager();
+        for (String pkg : new String[]{"com.whatsapp", "com.whatsapp.w4b"}) {
+            try {
+                if (pm.getLaunchIntentForPackage(pkg) != null) {
+                    return pkg;
+                }
+            } catch (Exception ignored) {}
+        }
+        return null;
     }
 
     @PluginMethod
@@ -122,8 +509,12 @@ public class TactileLocalTransferPlugin extends Plugin {
 
         if (running.compareAndSet(false, true)) {
             acquireMulticastLock();
-            startHttpServer();
+            CountDownLatch bindLatch = new CountDownLatch(1);
+            startHttpServer(bindLatch);
             startUdpDiscovery();
+            try {
+                bindLatch.await(1500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {}
         }
         call.resolve(buildStatusObject());
     }
@@ -250,17 +641,19 @@ public class TactileLocalTransferPlugin extends Plugin {
         } catch (Exception ignored) {}
     }
 
-    private void startHttpServer() {
+    private void startHttpServer(CountDownLatch bindLatch) {
         executor.execute(() -> {
             try {
                 serverSocket = new ServerSocket();
                 serverSocket.setReuseAddress(true);
                 serverSocket.bind(new InetSocketAddress(listenPort));
+                bindLatch.countDown();
                 while (running.get()) {
                     Socket client = serverSocket.accept();
                     executor.execute(() -> handleHttpClient(client));
                 }
             } catch (Exception ignored) {
+                bindLatch.countDown();
                 running.set(false);
             }
         });
@@ -420,6 +813,7 @@ public class TactileLocalTransferPlugin extends Plugin {
                 payload.put("deviceName", deviceName);
                 payload.put("port", listenPort);
                 payload.put("isHost", isLoopback);
+                payload.put("supportsWebSocket", false);
                 payload.put("requirePin", false);
                 payload.put("authorized", true);
                 payload.put("askBeforeReceive", false);
@@ -898,6 +1292,10 @@ public class TactileLocalTransferPlugin extends Plugin {
     }
 
     private String sanitizeFilename(String raw) {
+        return sanitizeFilenameStatic(raw);
+    }
+
+    private static String sanitizeFilenameStatic(String raw) {
         String base = raw.replace('\\', '/');
         int slash = base.lastIndexOf('/');
         if (slash >= 0) base = base.substring(slash + 1);
@@ -907,6 +1305,10 @@ public class TactileLocalTransferPlugin extends Plugin {
     }
 
     private File resolveUniqueFile(File dir, String name) {
+        return resolveUniqueFileStatic(dir, name);
+    }
+
+    private static File resolveUniqueFileStatic(File dir, String name) {
         File candidate = new File(dir, name);
         if (!candidate.exists()) return candidate;
         int dot = name.lastIndexOf('.');

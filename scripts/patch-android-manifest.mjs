@@ -52,16 +52,69 @@ if (fs.existsSync(manifestPath)) {
       '            </intent-filter>\n        </activity>';
     manifest = manifest.replace('        </activity>', deepLinkFilter);
   }
+  if (!manifest.includes('android.intent.action.SEND')) {
+    const shareFilters =
+      '            <intent-filter>\n' +
+      '                <action android:name="android.intent.action.SEND" />\n' +
+      '                <category android:name="android.intent.category.DEFAULT" />\n' +
+      '                <data android:mimeType="*/*" />\n' +
+      '            </intent-filter>\n\n' +
+      '            <intent-filter>\n' +
+      '                <action android:name="android.intent.action.SEND_MULTIPLE" />\n' +
+      '                <category android:name="android.intent.category.DEFAULT" />\n' +
+      '                <data android:mimeType="*/*" />\n' +
+      '            </intent-filter>\n        </activity>';
+    manifest = manifest.replace('        </activity>', shareFilters);
+  }
+  if (!manifest.includes('com.whatsapp')) {
+    const queriesBlock =
+      '    <queries>\n' +
+      '        <package android:name="com.whatsapp" />\n' +
+      '        <package android:name="com.whatsapp.w4b" />\n' +
+      '    </queries>\n</manifest>';
+    manifest = manifest.replace('</manifest>', queriesBlock);
+  }
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
 
 if (fs.existsSync(mainActivityPath)) {
-  let activity = fs.readFileSync(mainActivityPath, 'utf8');
-  if (!activity.includes('TactileLocalTransferPlugin')) {
-    activity = activity.replace(
-      'public class MainActivity extends BridgeActivity {}',
-      `import android.os.Bundle;\n\npublic class MainActivity extends BridgeActivity {\n  @Override\n  public void onCreate(Bundle savedInstanceState) {\n    registerPlugin(TactileLocalTransferPlugin.class);\n    super.onCreate(savedInstanceState);\n  }\n}`
-    );
-    fs.writeFileSync(mainActivityPath, activity, 'utf8');
+  const desiredMainActivity = `package id.tactiledrop.app;
+
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+  @Override
+  public void onCreate(Bundle savedInstanceState) {
+    registerPlugin(TactileLocalTransferPlugin.class);
+    super.onCreate(savedInstanceState);
+    handleIncomingIntent(getIntent());
   }
+
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    setIntent(intent);
+    handleIncomingIntent(intent);
+  }
+
+  private void handleIncomingIntent(Intent intent) {
+    if (intent == null) return;
+    String action = intent.getAction();
+    if (Intent.ACTION_VIEW.equals(action)) {
+      Uri data = intent.getData();
+      if (data != null && "hayyandrop".equals(data.getScheme()) && "online".equals(data.getHost())) {
+        TactileLocalTransferPlugin.handleOnlineDeepLink(data.getQueryParameter("room"));
+      }
+      return;
+    }
+    if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+      TactileLocalTransferPlugin.handleIncomingShareIntent(getApplicationContext(), intent);
+    }
+  }
+}
+`;
+  fs.writeFileSync(mainActivityPath, desiredMainActivity, 'utf8');
 }

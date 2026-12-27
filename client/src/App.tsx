@@ -9,6 +9,7 @@ import {
   Power,
   QrCode,
   ScanLine,
+  Send,
   ShieldCheck,
   Sun,
   Wifi,
@@ -56,11 +57,16 @@ import {
 } from './lib/onlineBridge';
 import {
   consumePendingNativeOnlineRoom,
+  consumePendingNativeShare,
+  discardNativeSharedFiles,
   isCapacitorNative,
+  listenNativeIncomingShares,
   listenNativeOnlineRoomLinks,
+  resolveNativeSharedFilesToWebFiles,
   scanNativePeers,
   startNativeHost,
-  stopNativeHost
+  stopNativeHost,
+  type IncomingSharePayload
 } from './lib/nativeBridge';
 import { FolderBrowserDialog } from './components/FolderBrowserDialog';
 import { OnlinePanel } from './components/OnlinePanel';
@@ -179,6 +185,9 @@ export function App() {
   const [pinError, setPinError] = useState('');
   const [shuttingDown, setShuttingDown] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [pendingShare, setPendingShare] = useState<IncomingSharePayload | null>(null);
+  const [sendingPendingShare, setSendingPendingShare] = useState(false);
+  const [injectedWaDraft, setInjectedWaDraft] = useState<{ key: number; text: string } | null>(null);
   const [lanNoticeDismissed, setLanNoticeDismissed] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem('tactiledrop-lan-notice-dismissed') === '1';
@@ -571,10 +580,11 @@ export function App() {
     };
   }, [loadHub, serverInfo?.supportsWebSocket, wsConnected]);
 
-  // Periodic native radar peer scan & deep-link listener on APK
+  // Periodic native radar peer scan, deep-link listener, & Share Sheet listener on APK
   useEffect(() => {
     if (!isNative) return;
-    let removeListener: (() => void) | null = null;
+    let removeOnlineListener: (() => void) | null = null;
+    let removeShareListener: (() => void) | null = null;
     let active = true;
 
     const joinFromLink = (roomCode: string) => {
@@ -587,13 +597,31 @@ export function App() {
       notify(`Bergabung ke Ruang Online ${clean}`);
     };
 
+    const acceptIncomingShare = (payload: IncomingSharePayload) => {
+      setPendingShare(payload);
+      selectTab(payload.files.length > 0 ? 'files' : 'text');
+      const countText =
+        payload.files.length > 0 ? `${payload.files.length} file` : 'teks WhatsApp';
+      notify(`Siap kirim ${countText} ke ${activeTargetNameRef.current}`);
+    };
+
     void consumePendingNativeOnlineRoom().then((room) => {
       if (active && room) joinFromLink(room);
     });
     void listenNativeOnlineRoomLinks((room) => {
       if (active) joinFromLink(room);
     }).then((unsub) => {
-      if (active) removeListener = unsub;
+      if (active) removeOnlineListener = unsub;
+      else unsub();
+    });
+
+    void consumePendingNativeShare().then((share) => {
+      if (active && share) acceptIncomingShare(share);
+    });
+    void listenNativeIncomingShares((share) => {
+      if (active) acceptIncomingShare(share);
+    }).then((unsub) => {
+      if (active) removeShareListener = unsub;
       else unsub();
     });
 
@@ -605,7 +633,8 @@ export function App() {
     }, 3000);
     return () => {
       active = false;
-      removeListener?.();
+      removeOnlineListener?.();
+      removeShareListener?.();
       window.clearInterval(timer);
     };
   }, [isNative, notify]);
@@ -830,7 +859,7 @@ export function App() {
         approvalId,
         onProgress: setUploadProgress
       });
-      notify(`${picked.length} file berhasil dikirim.`);
+      notify(`${picked.length} file terkirim ke ${activeTargetName}.`);
       await loadHub();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal mengirim file.');
@@ -864,7 +893,7 @@ export function App() {
     setSendingText(true);
     try {
       if (selectedTarget.kind === 'native-peer' && selectedTarget.url) {
-        if (serverInfo?.isHost) {
+        if (serverInfo?.isHost && !isNative) {
           await pushToNativePeer({
             baseUrl,
             peerUrl: selectedTarget.url,
@@ -890,7 +919,7 @@ export function App() {
           targetPeerId: selectedTarget.kind === 'web-peer' ? selectedTarget.id : undefined
         });
       }
-      notify('Teks WA terkirim.');
+      notify(`Teks WA terkirim ke ${activeTargetName}.`);
       await loadHub();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal mengirim teks.');
@@ -1191,6 +1220,45 @@ export function App() {
         ? onlinePeers.find((p) => p.id === onlineSelectedPeerId)?.name ?? 'Perangkat Online'
         : `Ruang ${onlineRoomCode}`
       : selectedTarget.name;
+  const activeTargetNameRef = useRef(activeTargetName);
+  activeTargetNameRef.current = activeTargetName;
+
+  async function handleSendPendingShare() {
+    if (!pendingShare || sendingPendingShare) return;
+    setSendingPendingShare(true);
+    try {
+      if (pendingShare.files.length > 0) {
+        const webFiles = await resolveNativeSharedFilesToWebFiles(pendingShare.files);
+        await handleUploadFiles(webFiles);
+      }
+      if (pendingShare.text.trim()) {
+        await handleSendText(pendingShare.text.trim());
+      }
+      await discardNativeSharedFiles(pendingShare.files.map((f) => f.localPath));
+      setPendingShare(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal mengirim kiriman dari WhatsApp.');
+    } finally {
+      setSendingPendingShare(false);
+    }
+  }
+
+  async function handleDismissPendingShare() {
+    if (!pendingShare) return;
+    await discardNativeSharedFiles(pendingShare.files.map((f) => f.localPath));
+    setPendingShare(null);
+  }
+
+  function handleEditPendingShareText() {
+    if (!pendingShare?.text) return;
+    setInjectedWaDraft({ key: Date.now(), text: pendingShare.text });
+    selectTab('text');
+    if (pendingShare.files.length === 0) {
+      setPendingShare(null);
+    } else {
+      setPendingShare({ ...pendingShare, text: '' });
+    }
+  }
 
   return (
     <div className="app-shell">
@@ -1466,6 +1534,63 @@ export function App() {
             </span>
           </div>
 
+          {pendingShare && (
+            <div className="share-inbox-card" role="region" aria-label="Kiriman dari WhatsApp">
+              <div className="share-inbox-head">
+                <span className="status-pill live">
+                  <span className="status-dot" aria-hidden="true" />
+                  Siap dari Bagikan
+                </span>
+                <button
+                  type="button"
+                  className="lan-trust-close"
+                  onClick={handleDismissPendingShare}
+                  aria-label="Batalkan antrean kiriman"
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              </div>
+
+              {pendingShare.files.length > 0 && (
+                <div className="share-inbox-files">
+                  {pendingShare.files.map((item) => (
+                    <span key={item.localPath} className="share-file-chip mono">
+                      {item.name} ({formatBytes(item.size)})
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {pendingShare.text && (
+                <pre className="share-inbox-text">{pendingShare.text}</pre>
+              )}
+
+              <div className="share-inbox-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={sendingPendingShare || uploading || sendingText}
+                  onClick={handleSendPendingShare}
+                >
+                  <Send size={14} aria-hidden="true" />
+                  {sendingPendingShare
+                    ? 'Mengirim...'
+                    : `Kirim ke ${activeTargetName}`}
+                </button>
+                {pendingShare.text && (
+                  <button
+                    type="button"
+                    className="btn btn-subtle btn-sm"
+                    disabled={sendingPendingShare}
+                    onClick={handleEditPendingShareText}
+                  >
+                    Edit Teks
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {workspaceTab === 'files' ? (
             <TransferStage
               files={activeFiles}
@@ -1497,6 +1622,7 @@ export function App() {
               clips={activeClips}
               targetName={activeTargetName}
               sending={sendingText}
+              injectedDraft={injectedWaDraft}
               onSendText={handleSendText}
               onDeleteClip={handleDeleteClip}
               onNotify={notify}

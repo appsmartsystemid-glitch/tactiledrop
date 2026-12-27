@@ -1257,3 +1257,66 @@ dialog.tactile-dialog::backdrop {
 .scanner-actions .btn:first-child {
   flex: 1 1 auto;
 }
+
+.qr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Staged Android Share Sheet Inbox Card */
+.share-inbox-card {
+  background: var(--pine-soft);
+  border: 1px solid color-mix(in oklab, var(--pine) 35%, transparent);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.share-inbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.share-inbox-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.share-file-chip {
+  font-size: 0.74rem;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-stone);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-inbox-text {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-stone);
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.share-inbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

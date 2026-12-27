@@ -1,19 +1,22 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ClipboardPaste,
   Copy,
   ExternalLink,
   Send,
+  Share2,
   Trash2
 } from 'lucide-react';
 import type { TextClipItem } from '../lib/api';
 import { copyTextSafely, formatTime } from '../lib/format';
+import { shareTextToWhatsApp } from '../lib/nativeBridge';
 
 interface WaClipboardCardProps {
   clips: TextClipItem[];
   targetName: string;
   sending: boolean;
+  injectedDraft?: { key: number; text: string } | null;
   onSendText: (text: string) => Promise<void>;
   onDeleteClip: (id: string) => Promise<void>;
   onNotify: (msg: string) => void;
@@ -23,6 +26,7 @@ export function WaClipboardCard({
   clips,
   targetName,
   sending,
+  injectedDraft,
   onSendText,
   onDeleteClip,
   onNotify
@@ -30,6 +34,13 @@ export function WaClipboardCard({
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (injectedDraft && injectedDraft.text) {
+      setDraft(injectedDraft.text);
+      textareaRef.current?.focus();
+    }
+  }, [injectedDraft]);
 
   async function handlePasteFromWa() {
     try {
@@ -64,6 +75,21 @@ export function WaClipboardCard({
       setTimeout(() => setCopiedId((prev) => (prev === clip.id ? null : prev)), 1800);
     } else {
       onNotify('Gagal menyalin otomatis.');
+    }
+  }
+
+  async function handleShareClipToWa(clip: TextClipItem) {
+    try {
+      const res = await shareTextToWhatsApp(clip.text);
+      if (res.mode === 'web') {
+        onNotify(
+          res.truncated
+            ? 'Teks terlalu panjang untuk tautan WA — teks lengkap disalin ke clipboard.'
+            : 'Membuka WhatsApp...'
+        );
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal membagikan teks ke WhatsApp.');
     }
   }
 
@@ -121,6 +147,15 @@ export function WaClipboardCard({
                       <Copy size={14} aria-hidden="true" />
                     )}
                     {copiedId === clip.id ? 'Tersalin' : 'Salin'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-subtle btn-sm"
+                    onClick={() => handleShareClipToWa(clip)}
+                    aria-label={`Kirim teks dari ${clip.senderName} ke WhatsApp`}
+                  >
+                    <Share2 size={14} aria-hidden="true" />
+                    WA
                   </button>
                   <button
                     type="button"

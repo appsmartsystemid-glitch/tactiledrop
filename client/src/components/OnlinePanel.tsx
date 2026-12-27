@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, Copy, Globe, Laptop, RefreshCw, Smartphone, Users } from 'lucide-react';
+import { Check, Copy, Globe, Laptop, RefreshCw, Share2, Smartphone, Users } from 'lucide-react';
 import type { OnlinePeer } from '../lib/onlineBridge';
-import { copyTextSafely, normalizeRoomCode } from '../lib/format';
+import { copyTextSafely, formatOnlineRoomInviteText, normalizeRoomCode } from '../lib/format';
+import { shareTextToWhatsApp } from '../lib/nativeBridge';
 
 interface OnlinePanelProps {
   roomCode: string;
@@ -73,6 +74,18 @@ export function OnlinePanel({
       setTimeout(() => setCopiedCode(false), 1800);
     } else {
       onNotify('Gagal menyalin otomatis.');
+    }
+  }
+
+  async function handleShareRoomToWhatsApp() {
+    try {
+      const invite = formatOnlineRoomInviteText(roomCode, onlineQrPayload);
+      const res = await shareTextToWhatsApp(invite);
+      if (res.mode === 'web') {
+        onNotify('Membuka WhatsApp untuk membagikan kode ruang.');
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal membagikan ke WhatsApp.');
     }
   }
 
@@ -195,14 +208,24 @@ export function OnlinePanel({
             <div className="pin-digits mono" style={{ marginBottom: '8px' }}>
               {roomCode}
             </div>
-            <button type="button" className="btn btn-subtle btn-sm" onClick={handleCopyCode}>
-              {copiedCode ? (
-                <Check size={14} aria-hidden="true" />
-              ) : (
-                <Copy size={14} aria-hidden="true" />
-              )}
-              {copiedCode ? 'Tersalin' : 'Salin Kode'}
-            </button>
+            <div className="qr-actions">
+              <button type="button" className="btn btn-subtle btn-sm" onClick={handleCopyCode}>
+                {copiedCode ? (
+                  <Check size={14} aria-hidden="true" />
+                ) : (
+                  <Copy size={14} aria-hidden="true" />
+                )}
+                {copiedCode ? 'Tersalin' : 'Salin Kode'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-subtle btn-sm"
+                onClick={handleShareRoomToWhatsApp}
+              >
+                <Share2 size={14} aria-hidden="true" />
+                Kirim ke WA
+              </button>
+            </div>
           </div>
         </div>
 
