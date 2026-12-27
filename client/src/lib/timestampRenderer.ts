@@ -1,3 +1,9 @@
+import {
+  formatCoordinates,
+  isValidCoordinatePair,
+  type CoordinateFormat
+} from './geoMap';
+
 export type ResolutionPresetId = 'original' | 'uhd4k' | 'fhd1080' | 'hd720' | 'sd480' | 'custom';
 export type AspectRatioId = 'source' | '16:9' | '4:3' | '1:1' | '9:16' | '3:4';
 export type StampPosition =
@@ -6,10 +12,11 @@ export type StampPosition =
   | 'top-left'
   | 'top-right'
   | 'bottom-center';
-export type StampTheme = 'industrial' | 'amber-classic' | 'minimal' | 'dark-card';
+export type StampTheme = 'industrial' | 'amber-classic' | 'minimal' | 'dark-card' | 'clean-light';
 export type DateFormatStyle = 'id-short' | 'id-long' | 'numeric-dmy' | 'iso-ymd';
 export type TimeFormatStyle = '24h-sec' | '24h' | '12h-sec';
 export type OutputImageFormat = 'image/jpeg' | 'image/webp' | 'image/png';
+export type MiniMapStyle = 'osm' | 'vector';
 
 export interface CustomTextLine {
   id: string;
@@ -22,12 +29,12 @@ export interface TimestampConfig {
   customWidth: number;
   customHeight: number;
   aspectRatio: AspectRatioId;
-  textScale: number; // 0.6 .. 2.2 (1.0 = default)
+  textScale: number; // 0.5 .. 2.2 (1.0 = default)
   stampPosition: StampPosition;
   stampTheme: StampTheme;
   textColor: string; // empty string = theme default
   showBackdrop: boolean;
-  backdropOpacity: number; // 0.15 .. 0.9
+  backdropOpacity: number; // 0.15 .. 0.92
   clockMode: 'live' | 'manual';
   manualDate: string; // YYYY-MM-DD
   manualTime: string; // HH:mm:ss
@@ -42,6 +49,19 @@ export interface TimestampConfig {
   customTextPlacement: 'above' | 'below';
   outputFormat: OutputImageFormat;
   outputQuality: number; // 0.65 .. 1.0
+  // GPS, Address & Mini-Map fields
+  autoFetchLocation: boolean;
+  showCoordinates: boolean;
+  coordFormat: CoordinateFormat;
+  showAddress: boolean;
+  showMiniMap: boolean;
+  mapStyle: MiniMapStyle;
+  mapZoom: number; // 13 .. 18
+  latitude: number | null;
+  longitude: number | null;
+  accuracyMeters: number | null;
+  locationTitle: string;
+  locationAddress: string;
 }
 
 export interface TargetDimensions {
@@ -58,7 +78,14 @@ export interface FormattedTimestampParts {
   dateText: string;
   timeText: string;
   dateTimeLine: string;
+  locationTitle: string;
+  locationAddress: string;
+  coordLine: string;
   customTextLines: string[];
+}
+
+export interface RenderOverlayOptions {
+  miniMapSource?: CanvasImageSource | null;
 }
 
 const STORAGE_KEY = 'hayyandrop-timestamp-config-v1';
@@ -139,7 +166,7 @@ export function createDefaultTimestampConfig(now = new Date()): TimestampConfig 
     stampTheme: 'industrial',
     textColor: '',
     showBackdrop: true,
-    backdropOpacity: 0.62,
+    backdropOpacity: 0.72,
     clockMode: 'live',
     manualDate: toLocalDateInputValue(now),
     manualTime: toLocalTimeInputValue(now),
@@ -153,15 +180,26 @@ export function createDefaultTimestampConfig(now = new Date()): TimestampConfig 
     customLines: [{ id: 'line-note', text: '', enabled: true }],
     customTextPlacement: 'below',
     outputFormat: 'image/jpeg',
-    outputQuality: 0.92
+    outputQuality: 0.92,
+    autoFetchLocation: true,
+    showCoordinates: true,
+    coordFormat: 'decimal',
+    showAddress: true,
+    showMiniMap: true,
+    mapStyle: 'osm',
+    mapZoom: 16,
+    latitude: null,
+    longitude: null,
+    accuracyMeters: null,
+    locationTitle: '',
+    locationAddress: ''
   };
 }
 
-export function sanitizeStampText(input: string, maxLen = 120): string {
+export function sanitizeStampText(input: string, maxLen = 180): string {
   let out = '';
   for (let i = 0; i < input.length; i += 1) {
     const code = input.charCodeAt(i);
-    // Strip ASCII control characters (0x00-0x1F, 0x7F)
     if (code >= 0x20 && code !== 0x7f) {
       out += input[i];
     } else if (code === 0x09) {
@@ -194,7 +232,13 @@ export function loadTimestampConfig(): TimestampConfig {
       'top-right',
       'bottom-center'
     ];
-    const validThemes: StampTheme[] = ['industrial', 'amber-classic', 'minimal', 'dark-card'];
+    const validThemes: StampTheme[] = [
+      'industrial',
+      'amber-classic',
+      'minimal',
+      'dark-card',
+      'clean-light'
+    ];
     const validDateFmt: DateFormatStyle[] = ['id-short', 'id-long', 'numeric-dmy', 'iso-ymd'];
     const validTimeFmt: TimeFormatStyle[] = ['24h-sec', '24h', '12h-sec'];
     const validOutFmt: OutputImageFormat[] = ['image/jpeg', 'image/webp', 'image/png'];
@@ -209,6 +253,15 @@ export function loadTimestampConfig(): TimestampConfig {
             enabled: Boolean(l.enabled)
           }))
       : defaults.customLines;
+
+    const lat =
+      typeof parsed.latitude === 'number' && Number.isFinite(parsed.latitude)
+        ? clamp(parsed.latitude, -90, 90)
+        : null;
+    const lon =
+      typeof parsed.longitude === 'number' && Number.isFinite(parsed.longitude)
+        ? clamp(parsed.longitude, -180, 180)
+        : null;
 
     return {
       resolutionPreset: validRes ? parsed.resolutionPreset! : defaults.resolutionPreset,
@@ -260,7 +313,36 @@ export function loadTimestampConfig(): TimestampConfig {
       outputFormat: validOutFmt.includes(parsed.outputFormat as OutputImageFormat)
         ? (parsed.outputFormat as OutputImageFormat)
         : defaults.outputFormat,
-      outputQuality: clamp(Number(parsed.outputQuality ?? defaults.outputQuality), 0.6, 1)
+      outputQuality: clamp(Number(parsed.outputQuality ?? defaults.outputQuality), 0.6, 1),
+      autoFetchLocation:
+        typeof parsed.autoFetchLocation === 'boolean'
+          ? parsed.autoFetchLocation
+          : defaults.autoFetchLocation,
+      showCoordinates:
+        typeof parsed.showCoordinates === 'boolean'
+          ? parsed.showCoordinates
+          : defaults.showCoordinates,
+      coordFormat: parsed.coordFormat === 'dms' ? 'dms' : 'decimal',
+      showAddress:
+        typeof parsed.showAddress === 'boolean' ? parsed.showAddress : defaults.showAddress,
+      showMiniMap:
+        typeof parsed.showMiniMap === 'boolean' ? parsed.showMiniMap : defaults.showMiniMap,
+      mapStyle: parsed.mapStyle === 'vector' ? 'vector' : 'osm',
+      mapZoom: Math.round(clamp(Number(parsed.mapZoom ?? defaults.mapZoom), 13, 18)),
+      latitude: lat,
+      longitude: lon,
+      accuracyMeters:
+        typeof parsed.accuracyMeters === 'number' && Number.isFinite(parsed.accuracyMeters)
+          ? Math.max(1, Math.round(parsed.accuracyMeters))
+          : null,
+      locationTitle:
+        typeof parsed.locationTitle === 'string'
+          ? sanitizeStampText(parsed.locationTitle, 100)
+          : defaults.locationTitle,
+      locationAddress:
+        typeof parsed.locationAddress === 'string'
+          ? sanitizeStampText(parsed.locationAddress, 220)
+          : defaults.locationAddress
     };
   } catch {
     return defaults;
@@ -336,7 +418,6 @@ export function computeTargetDimensions(
       outW = Math.max(160, Math.round(outH * targetRatio));
     }
   } else {
-    // Original size clamped safely to max 4096px
     const currentLong = Math.max(outW, outH);
     if (currentLong > 4096) {
       const factor = 4096 / currentLong;
@@ -345,7 +426,6 @@ export function computeTargetDimensions(
     }
   }
 
-  // Keep even pixel dimensions for cleaner media encoding
   outW = Math.max(160, Math.round(outW / 2) * 2);
   outH = Math.max(160, Math.round(outH / 2) * 2);
 
@@ -373,7 +453,6 @@ export function resolveEffectiveDate(config: TimestampConfig, liveNow = new Date
 }
 
 export function getIndonesianTimezoneLabel(date: Date): string {
-  // getTimezoneOffset is minutes behind UTC (e.g. UTC+7 -> -420)
   const offsetMin = -date.getTimezoneOffset();
   if (offsetMin === 420) return 'WIB';
   if (offsetMin === 480) return 'WITA';
@@ -442,6 +521,28 @@ export function formatTimestampParts(
     headerParts.push(timeText);
   }
 
+  const hasCoords = isValidCoordinatePair(config.latitude, config.longitude);
+  let coordLine = '';
+  if (config.showCoordinates && hasCoords) {
+    const formatted = formatCoordinates(
+      config.latitude!,
+      config.longitude!,
+      config.coordFormat
+    );
+    const accSuffix =
+      config.accuracyMeters !== null && Number.isFinite(config.accuracyMeters)
+        ? ` (±${Math.round(config.accuracyMeters)}m)`
+        : '';
+    coordLine = `${formatted}${accSuffix}`;
+  }
+
+  const locationTitle = config.showAddress
+    ? sanitizeStampText(config.locationTitle, 100).trim()
+    : '';
+  const locationAddress = config.showAddress
+    ? sanitizeStampText(config.locationAddress, 220).trim()
+    : '';
+
   const customTextLines = config.customLines
     .filter((line) => line.enabled)
     .map((line) => sanitizeStampText(line.text, 120).trim())
@@ -452,6 +553,9 @@ export function formatTimestampParts(
     dateText,
     timeText,
     dateTimeLine: headerParts.join(' • '),
+    locationTitle,
+    locationAddress,
+    coordLine,
     customTextLines
   };
 }
@@ -481,49 +585,83 @@ export function drawCoverCroppedSource(
   ctx.restore();
 }
 
-function getThemeColors(config: TimestampConfig): {
+interface ThemeColors {
   primaryColor: string;
+  titleColor: string;
   secondaryColor: string;
+  mutedColor: string;
   accentBar: string;
   cardFill: string;
   cardStroke: string;
-} {
+  dividerColor: string;
+  isLightCard: boolean;
+}
+
+function getThemeColors(config: TimestampConfig): ThemeColors {
   const custom = config.textColor.trim();
-  const alpha = clamp(config.backdropOpacity, 0.1, 0.95);
+  const alpha = clamp(config.backdropOpacity, 0.12, 0.95);
 
   switch (config.stampTheme) {
     case 'amber-classic':
       return {
         primaryColor: custom || '#FFB547',
-        secondaryColor: custom || '#FFF5DF',
-        accentBar: '#E56440',
-        cardFill: `rgba(20, 19, 17, ${alpha})`,
-        cardStroke: 'rgba(255, 181, 71, 0.35)'
+        titleColor: custom || '#FAF9F6',
+        secondaryColor: custom || '#E6DFD3',
+        mutedColor: custom || '#C9BFA9',
+        accentBar: '#FFB547',
+        cardFill: `rgba(18, 17, 15, ${alpha})`,
+        cardStroke: 'rgba(255, 181, 71, 0.38)',
+        dividerColor: 'rgba(255, 181, 71, 0.22)',
+        isLightCard: false
+      };
+    case 'clean-light':
+      return {
+        primaryColor: custom || '#C8401B',
+        titleColor: custom || '#191816',
+        secondaryColor: custom || '#3B3832',
+        mutedColor: custom || '#5B574F',
+        accentBar: '#C8401B',
+        cardFill: `rgba(250, 249, 246, ${Math.min(0.95, alpha + 0.15)})`,
+        cardStroke: 'rgba(25, 24, 22, 0.14)',
+        dividerColor: 'rgba(25, 24, 22, 0.12)',
+        isLightCard: true
       };
     case 'minimal':
       return {
         primaryColor: custom || '#FFFFFF',
+        titleColor: custom || '#FFFFFF',
         secondaryColor: custom || 'rgba(255, 255, 255, 0.92)',
-        accentBar: 'rgba(255, 255, 255, 0.75)',
-        cardFill: `rgba(18, 18, 18, ${alpha * 0.72})`,
-        cardStroke: 'rgba(255, 255, 255, 0.18)'
+        mutedColor: custom || 'rgba(255, 255, 255, 0.78)',
+        accentBar: 'rgba(255, 255, 255, 0.85)',
+        cardFill: `rgba(16, 16, 16, ${alpha * 0.68})`,
+        cardStroke: 'rgba(255, 255, 255, 0.2)',
+        dividerColor: 'rgba(255, 255, 255, 0.18)',
+        isLightCard: false
       };
     case 'dark-card':
       return {
-        primaryColor: custom || '#FAF9F6',
-        secondaryColor: custom || '#D6D0C4',
+        primaryColor: custom || '#59A882',
+        titleColor: custom || '#FAF9F6',
+        secondaryColor: custom || '#DDD7CA',
+        mutedColor: custom || '#ABA496',
         accentBar: '#59A882',
-        cardFill: `rgba(20, 19, 17, ${Math.min(0.92, alpha + 0.16)})`,
-        cardStroke: 'rgba(214, 208, 196, 0.24)'
+        cardFill: `rgba(17, 19, 18, ${Math.min(0.94, alpha + 0.14)})`,
+        cardStroke: 'rgba(89, 168, 130, 0.35)',
+        dividerColor: 'rgba(214, 208, 196, 0.18)',
+        isLightCard: false
       };
     case 'industrial':
     default:
       return {
         primaryColor: custom || '#FAF9F6',
-        secondaryColor: custom || '#EDE9E0',
+        titleColor: custom || '#FFFFFF',
+        secondaryColor: custom || '#E6E1D6',
+        mutedColor: custom || '#C4BEB2',
         accentBar: '#E56440',
-        cardFill: `rgba(25, 24, 22, ${alpha})`,
-        cardStroke: 'rgba(229, 100, 64, 0.4)'
+        cardFill: `rgba(20, 19, 17, ${alpha})`,
+        cardStroke: 'rgba(229, 100, 64, 0.42)',
+        dividerColor: 'rgba(250, 249, 246, 0.16)',
+        isLightCard: false
       };
   }
 }
@@ -546,91 +684,325 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+function wrapTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  font: string,
+  maxWidth: number,
+  maxLines = 4
+): string[] {
+  if (!text) return [];
+  ctx.font = font;
+  if (ctx.measureText(text).width <= maxWidth) return [text];
+
+  const words = text.split(/\s+/);
+  const out: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth || !current) {
+      current = candidate;
+    } else {
+      out.push(current);
+      current = word;
+      if (out.length >= maxLines) break;
+    }
+  }
+  if (current && out.length < maxLines) {
+    out.push(current);
+  }
+  return out;
+}
+
+function drawVectorMiniMap(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  lat: number,
+  lon: number,
+  accentColor: string
+): void {
+  const bg = ctx.createLinearGradient(x, y, x + size, y + size);
+  bg.addColorStop(0, '#1B232B');
+  bg.addColorStop(1, '#12181E');
+  ctx.fillStyle = bg;
+  ctx.fillRect(x, y, size, size);
+
+  const fracX = ((lon * 1000) % 1 + 1) % 1;
+  const fracY = ((lat * 1000) % 1 + 1) % 1;
+  const step = size / 4;
+
+  ctx.strokeStyle = 'rgba(148, 179, 206, 0.16)';
+  ctx.lineWidth = Math.max(1, size * 0.008);
+  for (let i = -1; i <= 5; i += 1) {
+    const gx = x + i * step - fracX * step * 0.5;
+    const gy = y + i * step - fracY * step * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(gx, y);
+    ctx.lineTo(gx, y + size);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(x, gy);
+    ctx.lineTo(x + size, gy);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = 'rgba(229, 100, 64, 0.28)';
+  ctx.lineWidth = Math.max(1.5, size * 0.022);
+  ctx.beginPath();
+  ctx.moveTo(x, y + size * 0.68);
+  ctx.quadraticCurveTo(x + size * 0.45, y + size * 0.52, x + size, y + size * 0.34);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(250, 249, 246, 0.18)';
+  ctx.lineWidth = Math.max(1.2, size * 0.016);
+  ctx.beginPath();
+  ctx.moveTo(x + size * 0.28, y);
+  ctx.lineTo(x + size * 0.64, y + size);
+  ctx.stroke();
+
+  const cx = x + size / 2;
+  const cy = y + size / 2;
+  ctx.strokeStyle = accentColor;
+  ctx.globalAlpha = 0.28;
+  ctx.lineWidth = Math.max(1, size * 0.012);
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.22, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = 0.14;
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.38, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+function drawMiniMapCard(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  config: TimestampConfig,
+  colors: ThemeColors,
+  miniMapSource?: CanvasImageSource | null
+): void {
+  const lat = config.latitude!;
+  const lon = config.longitude!;
+  const radius = Math.max(6, Math.round(size * 0.09));
+
+  ctx.save();
+  drawRoundedRect(ctx, x, y, size, size, radius);
+  ctx.clip();
+
+  if (miniMapSource && config.mapStyle === 'osm') {
+    ctx.drawImage(miniMapSource, x, y, size, size);
+    ctx.fillStyle = 'rgba(15, 16, 18, 0.12)';
+    ctx.fillRect(x, y, size, size);
+  } else {
+    drawVectorMiniMap(ctx, x, y, size, lat, lon, colors.accentBar);
+  }
+
+  const cx = x + size / 2;
+  const cy = y + size / 2;
+  const pinR = Math.max(4.5, size * 0.056);
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, pinR * 2.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(200, 64, 27, 0.26)';
+  ctx.fill();
+
+  const tipY = cy;
+  const headY = cy - pinR * 1.45;
+  ctx.beginPath();
+  ctx.arc(cx, headY, pinR, Math.PI * 0.85, Math.PI * 0.15, false);
+  ctx.lineTo(cx, tipY);
+  ctx.closePath();
+  ctx.fillStyle = '#E54826';
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.4, size * 0.015);
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, headY, pinR * 0.36, 0, Math.PI * 2);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+
+  const badgePad = Math.max(4, Math.round(size * 0.05));
+  const badgeFontSize = Math.max(8, Math.round(size * 0.105));
+  const badgeSize = Math.round(badgeFontSize * 1.5);
+  drawRoundedRect(ctx, x + badgePad, y + badgePad, badgeSize, badgeSize, badgeSize * 0.3);
+  ctx.fillStyle = 'rgba(20, 19, 17, 0.78)';
+  ctx.fill();
+
+  ctx.font = `700 ${badgeFontSize}px "JetBrains Mono", ui-monospace, monospace`;
+  ctx.fillStyle = '#FAF9F6';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('U', x + badgePad + badgeSize / 2, y + badgePad + badgeSize / 2 + 0.5);
+
+  const tagText = config.mapStyle === 'osm' && miniMapSource ? `Z${config.mapZoom}` : 'GPS';
+  ctx.font = `700 ${Math.max(7, Math.round(size * 0.09))}px "JetBrains Mono", ui-monospace, monospace`;
+  const tagW = Math.ceil(ctx.measureText(tagText).width) + badgePad * 1.6;
+  const tagH = Math.round(badgeFontSize * 1.35);
+  const tagX = x + size - badgePad - tagW;
+  const tagY = y + size - badgePad - tagH;
+  drawRoundedRect(ctx, tagX, tagY, tagW, tagH, tagH * 0.35);
+  ctx.fillStyle = 'rgba(20, 19, 17, 0.76)';
+  ctx.fill();
+  ctx.fillStyle = '#FAF9F6';
+  ctx.fillText(tagText, tagX + tagW / 2, tagY + tagH / 2 + 0.5);
+
+  ctx.restore();
+
+  ctx.save();
+  drawRoundedRect(ctx, x, y, size, size, radius);
+  ctx.lineWidth = Math.max(1.2, size * 0.015);
+  ctx.strokeStyle = colors.isLightCard ? 'rgba(25, 24, 22, 0.22)' : 'rgba(255, 255, 255, 0.28)';
+  ctx.stroke();
+  ctx.restore();
+}
+
+interface StampRenderLine {
+  text: string;
+  font: string;
+  fontSize: number;
+  role: 'datetime' | 'title' | 'address' | 'coord' | 'note';
+  dividerBefore?: boolean;
+}
+
 export function renderTimestampOverlay(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   config: TimestampConfig,
-  liveNow = new Date()
+  liveNow = new Date(),
+  options?: RenderOverlayOptions
 ): void {
   const parts = formatTimestampParts(config, liveNow);
-  const allEntries: Array<{ text: string; isPrimary: boolean }> = [];
+  const hasCoords = isValidCoordinatePair(config.latitude, config.longitude);
+  const showMapBox = config.showMiniMap && hasCoords;
 
-  if (config.customTextPlacement === 'above') {
-    for (const line of parts.customTextLines) {
-      allEntries.push({ text: line, isPrimary: false });
-    }
-    if (parts.dateTimeLine) {
-      allEntries.push({ text: parts.dateTimeLine, isPrimary: true });
-    }
-  } else {
-    if (parts.dateTimeLine) {
-      allEntries.push({ text: parts.dateTimeLine, isPrimary: true });
-    }
-    for (const line of parts.customTextLines) {
-      allEntries.push({ text: line, isPrimary: false });
-    }
-  }
+  const hasAnyText = Boolean(
+    parts.dateTimeLine ||
+      parts.locationTitle ||
+      parts.locationAddress ||
+      parts.coordLine ||
+      parts.customTextLines.length > 0
+  );
 
-  if (allEntries.length === 0) return;
+  if (!hasAnyText && !showMapBox) return;
 
   const shortSide = Math.min(width, height);
   const scale = clamp(config.textScale, 0.5, 2.2);
-  const primaryFontSize = Math.max(12, Math.round(shortSide * 0.031 * scale));
-  const secondaryFontSize = Math.max(11, Math.round(primaryFontSize * 0.88));
-  const margin = Math.max(12, Math.round(shortSide * 0.03));
-  const padX = config.showBackdrop ? Math.round(primaryFontSize * 0.72) : Math.round(primaryFontSize * 0.2);
-  const padY = config.showBackdrop ? Math.round(primaryFontSize * 0.52) : Math.round(primaryFontSize * 0.15);
-  const lineGap = Math.round(primaryFontSize * 0.34);
-  const maxBoxWidth = Math.max(120, width - margin * 2);
+
+  const primaryFontSize = Math.max(11, Math.round(shortSide * 0.029 * scale));
+  const titleFontSize = Math.max(11, Math.round(primaryFontSize * 1.04));
+  const bodyFontSize = Math.max(10, Math.round(primaryFontSize * 0.86));
+  const coordFontSize = Math.max(10, Math.round(primaryFontSize * 0.82));
+
+  const margin = Math.max(12, Math.round(shortSide * 0.028));
+  const padX = config.showBackdrop
+    ? Math.round(primaryFontSize * 0.78)
+    : Math.round(primaryFontSize * 0.24);
+  const padY = config.showBackdrop
+    ? Math.round(primaryFontSize * 0.62)
+    : Math.round(primaryFontSize * 0.2);
+  const lineGap = Math.round(primaryFontSize * 0.28);
+  const maxCardW = Math.max(160, width - margin * 2);
+
+  const accentBarW = config.showBackdrop ? Math.max(3, Math.round(primaryFontSize * 0.17)) : 0;
+  const accentGap = config.showBackdrop ? Math.round(primaryFontSize * 0.5) : 0;
+
+  let mapSize = showMapBox
+    ? Math.round(clamp(shortSide * 0.155 * Math.min(1.45, Math.max(0.75, scale)), 64, maxCardW * 0.34))
+    : 0;
+  if (showMapBox && maxCardW < 300) {
+    mapSize = Math.min(mapSize, Math.round(maxCardW * 0.3));
+  }
+  const mapGap = showMapBox ? Math.round(primaryFontSize * 0.65) : 0;
+
+  const innerTextMaxW = Math.max(
+    110,
+    maxCardW - padX * 2 - accentBarW - accentGap - mapSize - mapGap
+  );
 
   const primaryFont = `700 ${primaryFontSize}px "JetBrains Mono", ui-monospace, monospace`;
-  const secondaryFont = `600 ${secondaryFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+  const titleFont = `700 ${titleFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+  const bodyFont = `500 ${bodyFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+  const coordFont = `600 ${coordFontSize}px "JetBrains Mono", ui-monospace, monospace`;
+  const noteFont = `600 ${bodyFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
 
-  // Measure and wrap text lines so long notes never clip off the photo edge
-  const wrappedLines: Array<{ text: string; isPrimary: boolean; font: string; fontSize: number }> = [];
-  const innerMaxW = Math.max(80, maxBoxWidth - padX * 2 - Math.round(primaryFontSize * 0.35));
+  const lines: StampRenderLine[] = [];
 
-  for (const entry of allEntries) {
-    const font = entry.isPrimary ? primaryFont : secondaryFont;
-    const fontSize = entry.isPrimary ? primaryFontSize : secondaryFontSize;
-    ctx.font = font;
+  const pushNotes = (dividerBefore: boolean) => {
+    parts.customTextLines.forEach((note, idx) => {
+      const wrapped = wrapTextLines(ctx, note, noteFont, innerTextMaxW, 3);
+      wrapped.forEach((w, wIdx) => {
+        lines.push({
+          text: w,
+          font: noteFont,
+          fontSize: bodyFontSize,
+          role: 'note',
+          dividerBefore: dividerBefore && idx === 0 && wIdx === 0
+        });
+      });
+    });
+  };
 
-    if (ctx.measureText(entry.text).width <= innerMaxW) {
-      wrappedLines.push({ text: entry.text, isPrimary: entry.isPrimary, font, fontSize });
-      continue;
-    }
+  if (config.customTextPlacement === 'above' && parts.customTextLines.length > 0) {
+    pushNotes(false);
+  }
 
-    const words = entry.text.split(/\s+/);
-    let current = '';
-    for (const word of words) {
-      const candidate = current ? `${current} ${word}` : word;
-      if (ctx.measureText(candidate).width <= innerMaxW || !current) {
-        current = candidate;
-      } else {
-        wrappedLines.push({ text: current, isPrimary: entry.isPrimary, font, fontSize });
-        current = word;
-      }
-    }
-    if (current) {
-      wrappedLines.push({ text: current, isPrimary: entry.isPrimary, font, fontSize });
+  if (parts.dateTimeLine) {
+    for (const w of wrapTextLines(ctx, parts.dateTimeLine, primaryFont, innerTextMaxW, 2)) {
+      lines.push({ text: w, font: primaryFont, fontSize: primaryFontSize, role: 'datetime' });
     }
   }
 
-  let contentMaxW = 0;
+  if (parts.locationTitle) {
+    for (const w of wrapTextLines(ctx, parts.locationTitle, titleFont, innerTextMaxW, 2)) {
+      lines.push({ text: w, font: titleFont, fontSize: titleFontSize, role: 'title' });
+    }
+  }
+
+  if (parts.locationAddress) {
+    for (const w of wrapTextLines(ctx, parts.locationAddress, bodyFont, innerTextMaxW, 3)) {
+      lines.push({ text: w, font: bodyFont, fontSize: bodyFontSize, role: 'address' });
+    }
+  }
+
+  if (parts.coordLine) {
+    for (const w of wrapTextLines(ctx, parts.coordLine, coordFont, innerTextMaxW, 2)) {
+      lines.push({ text: w, font: coordFont, fontSize: coordFontSize, role: 'coord' });
+    }
+  }
+
+  if (config.customTextPlacement !== 'above' && parts.customTextLines.length > 0) {
+    pushNotes(lines.length > 0);
+  }
+
+  let textMaxW = 0;
   let totalTextH = 0;
-  for (let i = 0; i < wrappedLines.length; i += 1) {
-    const line = wrappedLines[i];
+  const dividerExtra = Math.round(primaryFontSize * 0.35);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     ctx.font = line.font;
-    contentMaxW = Math.max(contentMaxW, ctx.measureText(line.text).width);
+    textMaxW = Math.max(textMaxW, ctx.measureText(line.text).width);
+    if (line.dividerBefore) totalTextH += dividerExtra;
     totalTextH += Math.round(line.fontSize * 1.24);
-    if (i < wrappedLines.length - 1) totalTextH += lineGap;
+    if (i < lines.length - 1) totalTextH += lineGap;
   }
 
-  const accentBarW = config.showBackdrop ? Math.max(3, Math.round(primaryFontSize * 0.16)) : 0;
-  const accentGap = config.showBackdrop ? Math.round(primaryFontSize * 0.42) : 0;
-  const boxW = Math.min(maxBoxWidth, Math.ceil(contentMaxW) + padX * 2 + accentBarW + accentGap);
-  const boxH = totalTextH + padY * 2;
+  const contentH = Math.max(totalTextH, mapSize);
+  const boxW = Math.min(
+    maxCardW,
+    padX * 2 + accentBarW + accentGap + mapSize + mapGap + Math.ceil(textMaxW)
+  );
+  const boxH = contentH + padY * 2;
 
   let boxX = margin;
   let boxY = height - margin - boxH;
@@ -653,54 +1025,99 @@ export function renderTimestampOverlay(
 
   ctx.save();
   if (config.showBackdrop) {
-    const radius = Math.max(6, Math.round(primaryFontSize * 0.42));
+    const radius = Math.max(8, Math.round(primaryFontSize * 0.5));
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+    ctx.shadowBlur = Math.round(primaryFontSize * 0.6);
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = Math.round(primaryFontSize * 0.16);
+
     drawRoundedRect(ctx, boxX, boxY, boxW, boxH, radius);
     ctx.fillStyle = colors.cardFill;
     ctx.fill();
-    ctx.lineWidth = Math.max(1, Math.round(primaryFontSize * 0.05));
+
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = Math.max(1, Math.round(primaryFontSize * 0.055));
     ctx.strokeStyle = colors.cardStroke;
     ctx.stroke();
 
-    // Tactile left accent stripe
     drawRoundedRect(
       ctx,
       boxX + padX * 0.55,
-      boxY + padY * 0.8,
+      boxY + padY * 0.85,
       accentBarW,
-      Math.max(8, boxH - padY * 1.6),
+      Math.max(10, boxH - padY * 1.7),
       accentBarW / 2
     );
     ctx.fillStyle = colors.accentBar;
     ctx.fill();
   }
 
-  const isRight = config.stampPosition === 'bottom-right' || config.stampPosition === 'top-right';
-  const isCenter = config.stampPosition === 'bottom-center';
+  const contentStartX = boxX + padX + accentBarW + accentGap;
+
+  if (showMapBox) {
+    const mapY = boxY + padY + Math.round((contentH - mapSize) / 2);
+    drawMiniMapCard(
+      ctx,
+      contentStartX,
+      mapY,
+      mapSize,
+      config,
+      colors,
+      options?.miniMapSource
+    );
+  }
+
+  const textStartX = contentStartX + mapSize + mapGap;
+  const textEndX = boxX + boxW - padX;
+  const isRightNoBackdrop =
+    !config.showBackdrop &&
+    !showMapBox &&
+    (config.stampPosition === 'bottom-right' || config.stampPosition === 'top-right');
+  const isCenterNoBackdrop =
+    !config.showBackdrop && !showMapBox && config.stampPosition === 'bottom-center';
 
   ctx.textBaseline = 'top';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-  ctx.shadowBlur = config.showBackdrop ? Math.round(primaryFontSize * 0.14) : Math.round(primaryFontSize * 0.3);
-  ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = Math.max(1, Math.round(primaryFontSize * 0.06));
+  if (!config.showBackdrop) {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.82)';
+    ctx.shadowBlur = Math.round(primaryFontSize * 0.34);
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = Math.max(1, Math.round(primaryFontSize * 0.07));
+  }
 
-  let cursorY = boxY + padY;
-  for (let i = 0; i < wrappedLines.length; i += 1) {
-    const line = wrappedLines[i];
+  let cursorY = boxY + padY + Math.round(Math.max(0, contentH - totalTextH) / 2);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.dividerBefore) {
+      const divY = cursorY + Math.round(dividerExtra * 0.35);
+      ctx.beginPath();
+      ctx.moveTo(textStartX, divY);
+      ctx.lineTo(textEndX, divY);
+      ctx.lineWidth = Math.max(1, Math.round(primaryFontSize * 0.04));
+      ctx.strokeStyle = colors.dividerColor;
+      ctx.stroke();
+      cursorY += dividerExtra;
+    }
+
     ctx.font = line.font;
-    ctx.fillStyle = line.isPrimary ? colors.primaryColor : colors.secondaryColor;
+    if (line.role === 'datetime') ctx.fillStyle = colors.primaryColor;
+    else if (line.role === 'title') ctx.fillStyle = colors.titleColor;
+    else if (line.role === 'coord') ctx.fillStyle = colors.mutedColor;
+    else ctx.fillStyle = colors.secondaryColor;
 
-    let textX = boxX + padX + accentBarW + accentGap;
-    if (!config.showBackdrop && isRight) {
+    let drawX = textStartX;
+    if (isRightNoBackdrop) {
       ctx.textAlign = 'right';
-      textX = boxX + boxW - padX;
-    } else if (!config.showBackdrop && isCenter) {
+      drawX = textEndX;
+    } else if (isCenterNoBackdrop) {
       ctx.textAlign = 'center';
-      textX = boxX + boxW / 2;
+      drawX = boxX + boxW / 2;
     } else {
       ctx.textAlign = 'left';
     }
 
-    ctx.fillText(line.text, textX, cursorY);
+    ctx.fillText(line.text, drawX, cursorY);
     cursorY += Math.round(line.fontSize * 1.24) + lineGap;
   }
 

@@ -31,11 +31,19 @@ export interface IncomingSharePayload {
   files: IncomingSharedFile[];
 }
 
+export interface NativeLocationResult {
+  latitude: number;
+  longitude: number;
+  accuracy?: number;
+  altitude?: number;
+}
+
 export interface TactileLocalTransferPlugin {
   startLocalServer(options: { port?: number; deviceName?: string }): Promise<NativeServerStatus>;
   stopLocalServer(): Promise<{ stopped: boolean }>;
   getLocalStatus(): Promise<NativeServerStatus>;
   scanPeers(): Promise<{ peers: NativePeer[] }>;
+  getNativeLocation(): Promise<NativeLocationResult>;
   downloadFile(options: {
     url: string;
     filename?: string;
@@ -198,6 +206,44 @@ export async function resolveNativeSharedFilesToWebFiles(
     );
   }
   return out;
+}
+
+export async function getDeviceCoordinates(): Promise<NativeLocationResult> {
+  if (isCapacitorNative()) {
+    try {
+      return await TactileLocalTransfer.getNativeLocation();
+    } catch {
+      // Fall back to WebView geolocation if available
+    }
+  }
+
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    throw new Error('Perangkat atau browser ini tidak mendukung GPS.');
+  }
+
+  return new Promise<NativeLocationResult>((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        resolve({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : undefined,
+          altitude:
+            typeof pos.coords.altitude === 'number' && Number.isFinite(pos.coords.altitude)
+              ? pos.coords.altitude
+              : undefined
+        });
+      },
+      (err) => {
+        if (err.code === 1) {
+          reject(new Error('Izin lokasi ditolak. Aktifkan izin lokasi di browser/perangkat.'));
+        } else {
+          reject(new Error('Gagal mendapatkan titik koordinat GPS.'));
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+    );
+  });
 }
 
 export async function shareFileToNativeWhatsApp(options: {

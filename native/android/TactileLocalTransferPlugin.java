@@ -1,5 +1,6 @@
 package id.tactiledrop.app;
 
+import android.Manifest;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ContentResolver;
@@ -9,21 +10,31 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.database.Cursor;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -69,7 +80,18 @@ import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-@CapacitorPlugin(name = "TactileLocalTransfer")
+@CapacitorPlugin(
+    name = "TactileLocalTransfer",
+    permissions = {
+        @Permission(
+            strings = {
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            },
+            alias = "location"
+        )
+    }
+)
 public class TactileLocalTransferPlugin extends Plugin {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private ServerSocket serverSocket;
@@ -611,6 +633,164 @@ public class TactileLocalTransferPlugin extends Plugin {
                 if (conn != null) conn.disconnect();
             }
         });
+    }
+
+    @PluginMethod
+    public void getNativeLocation(PluginCall call) {
+        if (getPermissionState("location") != PermissionState.GRANTED) {
+            requestPermissionForAlias("location", call, "locationPermissionCallback");
+            return;
+        }
+        resolveNativeLocation(call);
+    }
+
+    @PermissionCallback
+    private void locationPermissionCallback(PluginCall call) {
+        if (getPermissionState("location") == PermissionState.GRANTED) {
+            resolveNativeLocation(call);
+        } else {
+            call.reject("Izin lokasi ditolak.");
+        }
+    }
+
+    private void resolveNativeLocation(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Konteks aplikasi tidak tersedia.");
+            return;
+        }
+        boolean hasFine = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION)
+            == PackageManager.PERMISSION_GRANTED;
+        boolean hasCoarse = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)
+            == PackageManager.PERMISSION_GRANTED;
+        if (!hasFine && !hasCoarse) {
+            call.reject("Izin lokasi belum diberikan.");
+            return;
+        }
+
+        LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
+        if (lm == null) {
+            call.reject("Layanan lokasi tidak tersedia.");
+            return;
+        }
+
+        Location bestLast = pickBestLastKnownLocation(lm);
+        long nowMs = System.currentTimeMillis();
+        if (bestLast != null && (nowMs - bestLast.getTime()) < 90_000L && bestLast.getAccuracy() <= 50f) {
+            call.resolve(locationToJs(bestLast));
+            return;
+        }
+
+        String provider = null;
+        if (hasFine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            provider = LocationManager.GPS_PROVIDER;
+        } else if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            provider = LocationManager.NETWORK_PROVIDER;
+        } else if (bestLast != null) {
+            call.resolve(locationToJs(bestLast));
+            return;
+        } else {
+            call.reject("GPS dan lokasi jaringan sedang nonaktif.");
+            return;
+        }
+
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        final AtomicBoolean done = new AtomicBoolean(false);
+        final Location fallbackLoc = bestLast;
+        final String chosenProvider = provider;
+
+        mainHandler.post(() -> {
+            final LocationListener listener = new LocationListener() {
+                @Override
+                public void onLocationChanged(Location loc) {
+                    if (done.compareAndSet(false, true)) {
+                        try { lm.removeUpdates(this); } catch (Exception ignored) {}
+                        call.resolve(locationToJs(loc));
+                    }
+                }
+
+                @Override
+                public void onStatusChanged(String p, int status, Bundle extras) {}
+                @Override
+                public void onProviderEnabled(String p) {}
+                @Override
+                public void onProviderDisabled(String p) {}
+            };
+
+            try {
+                lm.requestLocationUpdates(chosenProvider, 0L, 0f, listener, Looper.getMainLooper());
+                if (!LocationManager.NETWORK_PROVIDER.equals(chosenProvider)
+                    && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 0L, 0f, listener, Looper.getMainLooper());
+                }
+            } catch (SecurityException se) {
+                if (done.compareAndSet(false, true)) {
+                    call.reject("Akses lokasi ditolak sistem.");
+                }
+                return;
+            } catch (Exception ex) {
+                if (done.compareAndSet(false, true)) {
+                    if (fallbackLoc != null) {
+                        call.resolve(locationToJs(fallbackLoc));
+                    } else {
+                        call.reject("Gagal memulai pencarian GPS.");
+                    }
+                }
+                return;
+            }
+
+            mainHandler.postDelayed(() -> {
+                if (done.compareAndSet(false, true)) {
+                    try { lm.removeUpdates(listener); } catch (Exception ignored) {}
+                    Location lateBest = pickBestLastKnownLocation(lm);
+                    Location chosen = lateBest != null ? lateBest : fallbackLoc;
+                    if (chosen != null) {
+                        call.resolve(locationToJs(chosen));
+                    } else {
+                        call.reject("Koordinat GPS belum ditemukan. Pastikan berada di area terbuka.");
+                    }
+                }
+            }, 6000L);
+        });
+    }
+
+    private Location pickBestLastKnownLocation(LocationManager lm) {
+        Location best = null;
+        String[] providers = new String[] {
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        };
+        for (String p : providers) {
+            try {
+                Location candidate = lm.getLastKnownLocation(p);
+                if (candidate == null) continue;
+                if (best == null) {
+                    best = candidate;
+                } else {
+                    boolean newer = candidate.getTime() > best.getTime() + 30_000L;
+                    boolean moreAccurate = candidate.hasAccuracy()
+                        && (!best.hasAccuracy() || candidate.getAccuracy() < best.getAccuracy());
+                    if (newer || moreAccurate) {
+                        best = candidate;
+                    }
+                }
+            } catch (SecurityException ignored) {}
+        }
+        return best;
+    }
+
+    private JSObject locationToJs(Location loc) {
+        JSObject obj = new JSObject();
+        obj.put("latitude", loc.getLatitude());
+        obj.put("longitude", loc.getLongitude());
+        if (loc.hasAccuracy()) {
+            obj.put("accuracy", loc.getAccuracy());
+        }
+        if (loc.hasAltitude()) {
+            obj.put("altitude", loc.getAltitude());
+        }
+        return obj;
     }
 
     @Override

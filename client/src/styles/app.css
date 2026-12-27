@@ -1321,121 +1321,354 @@ dialog.tactile-dialog::backdrop {
   gap: 8px;
 }
 
-/* Timestamp Camera Studio Dialog */
+/* Full-Screen Timestamp Camera Studio Dialog */
 dialog.tactile-dialog.ts-camera-dialog {
-  max-width: min(980px, calc(100% - 20px));
-  width: 100%;
-  padding: 18px;
+  width: 100dvw;
+  height: 100dvh;
+  max-width: 100dvw;
+  max-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #0b0a09;
+  color: var(--ink-primary);
+  overflow: hidden;
 }
 
-.ts-studio-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
-  gap: 18px;
-  align-items: start;
-}
-
-.ts-stage-col {
+dialog.tactile-dialog.ts-camera-dialog[open] {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  min-width: 0;
 }
 
-.ts-viewport {
+.ts-fullscreen-shell {
   position: relative;
-  width: 100%;
-  min-height: 220px;
-  max-height: 58dvh;
-  aspect-ratio: 4 / 3;
-  border-radius: var(--radius-md);
-  background: #141311;
-  border: 1px solid var(--border-strong);
-  overflow: hidden;
-  display: grid;
-  place-items: center;
-}
-
-.ts-preview-canvas {
+  display: flex;
   width: 100%;
   height: 100%;
-  object-fit: contain;
-  display: block;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #0b0a09;
 }
 
-.ts-viewport-badges {
+.ts-stage-full {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at center, #181614 0%, #090807 100%);
+  overflow: hidden;
+}
+
+.ts-canvas-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding-block: max(58px, env(safe-area-inset-top, 0px)) max(92px, env(safe-area-inset-bottom, 0px));
+  padding-inline: max(8px, env(safe-area-inset-left, 0px)) max(8px, env(safe-area-inset-right, 0px));
+}
+
+.ts-full-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+  border-radius: 6px;
+}
+
+.ts-thirds-grid {
   position: absolute;
-  inset-block-start: 10px;
-  inset-inline-start: 10px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  inset: 58px 16px 92px;
   pointer-events: none;
 }
 
-.ts-badge {
-  font-size: 0.69rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: rgb(20 19 17 / 0.72);
-  color: #FAF9F6;
-  border: 1px solid rgb(255 255 255 / 0.16);
-  backdrop-filter: blur(4px);
+.ts-grid-v1,
+.ts-grid-v2,
+.ts-grid-h1,
+.ts-grid-h2 {
+  position: absolute;
+  background: rgb(255 255 255 / 0.22);
 }
 
-.ts-capture-bar {
+.ts-grid-v1 {
+  inset-block: 0;
+  inset-inline-start: 33.333%;
+  width: 1px;
+}
+
+.ts-grid-v2 {
+  inset-block: 0;
+  inset-inline-start: 66.666%;
+  width: 1px;
+}
+
+.ts-grid-h1 {
+  inset-inline: 0;
+  inset-block-start: 33.333%;
+  height: 1px;
+}
+
+.ts-grid-h2 {
+  inset-inline: 0;
+  inset-block-start: 66.666%;
+  height: 1px;
+}
+
+.ts-fallback-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 14px;
+  padding: 28px;
+  color: #faf9f6;
+}
+
+.ts-fallback-btns {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+/* Floating Translucent Camera HUD */
+.ts-hud-top {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block-start: max(12px, env(safe-area-inset-top, 0px));
+  padding-block-end: 10px;
+  padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
+  background: linear-gradient(to bottom, rgb(10 9 8 / 0.78), rgb(10 9 8 / 0));
+  pointer-events: none;
+}
+
+.ts-hud-cluster {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  pointer-events: auto;
+}
+
+.ts-hud-btn,
+.ts-hud-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid rgb(255 255 255 / 0.2);
+  background: rgb(20 19 17 / 0.68);
+  color: #faf9f6;
+  backdrop-filter: blur(10px);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.ts-hud-btn {
+  min-inline-size: 38px;
+  min-block-size: 38px;
+  border-radius: 999px;
+  padding: 0;
+}
+
+.ts-hud-pill {
+  min-block-size: 34px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  max-width: min(220px, 44dvw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ts-hud-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ts-hud-btn:hover,
+.ts-hud-pill:hover {
+  background: rgb(35 33 29 / 0.88);
+  border-color: rgb(255 255 255 / 0.36);
+}
+
+.ts-hud-btn.active {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #faf9f6;
+}
+
+.ts-hud-pill.gps-ok {
+  border-color: color-mix(in oklab, var(--pine) 60%, transparent);
+}
+
+.ts-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #e56440;
+  flex: none;
+}
+
+.ts-live-dot.frozen {
+  background: #59a882;
+}
+
+.ts-hud-bottom {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline: 0;
+  z-index: 5;
+  padding-block-start: 14px;
+  padding-block-end: max(16px, env(safe-area-inset-bottom, 0px));
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
+  background: linear-gradient(to top, rgb(10 9 8 / 0.86), rgb(10 9 8 / 0));
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.ts-live-shutter-bar {
+  width: min(560px, 100%);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  pointer-events: auto;
+}
+
+.ts-hud-side {
+  display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.ts-shutter-btn {
-  flex: 1 1 140px;
+.ts-hud-side-right {
+  justify-content: flex-end;
 }
 
-.ts-live-readout {
-  padding: 9px 11px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-inset);
-  border: 1px solid var(--border-stone);
+.ts-shutter-ring {
+  width: 70px;
+  height: 70px;
+  border-radius: 999px;
+  border: 3px solid #faf9f6;
+  background: rgb(20 19 17 / 0.35);
+  padding: 5px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 140ms ease;
+}
+
+.ts-shutter-ring:hover {
+  border-color: #e56440;
+}
+
+.ts-shutter-ring:active {
+  transform: scale(0.93);
+}
+
+.ts-shutter-core {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: #faf9f6;
+  color: #191816;
+  display: grid;
+  place-items: center;
+  transition: background-color 140ms ease;
+}
+
+.ts-shutter-ring:hover .ts-shutter-core {
+  background: #e56440;
+  color: #faf9f6;
+}
+
+.ts-captured-actions {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: auto;
+  max-width: 100%;
 }
 
-.ts-readout-line {
-  font-size: 0.79rem;
-  font-weight: 700;
+.ts-glass-btn {
+  background: rgb(28 26 23 / 0.78);
+  border-color: rgb(255 255 255 / 0.22);
+  color: #faf9f6;
+  backdrop-filter: blur(8px);
+}
+
+.ts-glass-btn:hover:not(:disabled) {
+  background: rgb(46 43 38 / 0.92);
+  border-color: rgb(255 255 255 / 0.38);
+}
+
+/* Studio Drawer (Side Panel on Desktop, Bottom Sheet on Mobile) */
+.ts-studio-drawer {
+  width: min(400px, 42vw);
+  height: 100%;
+  background: var(--bg-surface);
   color: var(--ink-primary);
-  overflow-wrap: anywhere;
-}
-
-.ts-readout-note {
-  font-size: 0.77rem;
-  color: var(--ink-secondary);
-  overflow-wrap: anywhere;
-}
-
-.ts-controls-col {
+  border-inline-start: 1px solid var(--border-stone);
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  min-width: 0;
+  gap: 10px;
+  padding: 14px;
+  z-index: 8;
+  min-width: 320px;
+  flex: none;
+}
+
+.ts-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ts-drawer-title {
+  font-size: 0.94rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.ts-drawer-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline-end: 2px;
 }
 
 .ts-tabs {
   width: 100%;
   display: flex;
+  flex: none;
 }
 
 .ts-tabs .seg-btn {
   flex: 1 1 0;
-  padding: 6px 8px;
-  font-size: 0.77rem;
+  padding: 6px 6px;
+  font-size: 0.75rem;
   white-space: nowrap;
 }
 
@@ -1448,15 +1681,16 @@ dialog.tactile-dialog.ts-camera-dialog {
 .ts-panel-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
+  padding-bottom: 12px;
 }
 
 .ts-field-group {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
+  padding: 11px;
   border-radius: var(--radius-md);
   background: var(--bg-inset);
   border: 1px solid var(--border-stone);
@@ -1467,7 +1701,7 @@ dialog.tactile-dialog.ts-camera-dialog {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.8rem;
+  font-size: 0.79rem;
   font-weight: 700;
   color: var(--ink-primary);
 }
@@ -1483,7 +1717,7 @@ dialog.tactile-dialog.ts-camera-dialog {
 .ts-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 9px;
 }
 
 .ts-field {
@@ -1494,7 +1728,7 @@ dialog.tactile-dialog.ts-camera-dialog {
 }
 
 .ts-field label {
-  font-size: 0.74rem;
+  font-size: 0.73rem;
   font-weight: 600;
   color: var(--ink-secondary);
 }
@@ -1507,7 +1741,41 @@ dialog.tactile-dialog.ts-camera-dialog {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-stone);
   background: var(--bg-surface);
-  font-size: max(0.88rem, 14px);
+  font-size: max(0.86rem, 14px);
+}
+
+.ts-textarea {
+  resize: vertical;
+  min-block-size: 62px;
+  line-height: 1.4;
+}
+
+.ts-coord-preview {
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-stone);
+  font-size: 0.75rem;
+  color: var(--pine);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ts-inline-warn {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.ts-spin {
+  animation: ts-rotate 1s linear infinite;
+}
+
+@keyframes ts-rotate {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .ts-check-grid {
@@ -1520,7 +1788,7 @@ dialog.tactile-dialog.ts-camera-dialog {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.8rem;
+  font-size: 0.79rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -1647,21 +1915,24 @@ dialog.tactile-dialog.ts-camera-dialog {
   cursor: pointer;
 }
 
-@media (max-width: 860px) {
-  dialog.tactile-dialog.ts-camera-dialog {
-    padding: 14px;
-    max-width: calc(100% - 14px);
-    max-height: calc(100dvh - 14px);
+@media (max-width: 900px) {
+  .ts-fullscreen-shell {
+    flex-direction: column;
   }
 
-  .ts-studio-layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
-  }
-
-  .ts-viewport {
-    max-height: 44dvh;
-    min-height: 180px;
+  .ts-studio-drawer {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    width: 100%;
+    min-width: 0;
+    height: min(64dvh, 520px);
+    border-inline-start: 0;
+    border-top: 1px solid var(--border-strong);
+    border-top-left-radius: var(--radius-lg);
+    border-top-right-radius: var(--radius-lg);
+    box-shadow: var(--shadow-float);
+    padding-bottom: max(14px, env(safe-area-inset-bottom, 0px));
   }
 
   .ts-input {
@@ -1676,8 +1947,13 @@ dialog.tactile-dialog.ts-camera-dialog {
   }
 
   .ts-tabs .seg-btn {
-    font-size: 0.72rem;
-    padding: 6px 5px;
-    gap: 4px;
+    font-size: 0.7rem;
+    padding: 6px 4px;
+    gap: 3px;
+  }
+
+  .ts-captured-actions .btn {
+    padding: 6px 10px;
+    font-size: 0.76rem;
   }
 }

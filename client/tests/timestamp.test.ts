@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  formatCoordinates,
+  formatNominatimAddress,
+  latLonToTileFraction
+} from '../src/lib/geoMap.ts';
+import {
   buildTimestampFilename,
   computeTargetDimensions,
   createDefaultTimestampConfig,
@@ -9,7 +14,6 @@ import {
 } from '../src/lib/timestampRenderer.ts';
 
 test('computeTargetDimensions handles presets, aspect ratio cover crops, and custom px', () => {
-  // Original preserves source dimensions cleanly
   const orig = computeTargetDimensions(1600, 1200, {
     resolutionPreset: 'original',
     customWidth: 1000,
@@ -18,7 +22,6 @@ test('computeTargetDimensions handles presets, aspect ratio cover crops, and cus
   });
   assert.deepEqual(orig, { width: 1600, height: 1200, sx: 0, sy: 0, sw: 1600, sh: 1200 });
 
-  // Full HD with 16:9 crop on 4:3 source
   const fhd169 = computeTargetDimensions(1600, 1200, {
     resolutionPreset: 'fhd1080',
     customWidth: 1000,
@@ -31,7 +34,6 @@ test('computeTargetDimensions handles presets, aspect ratio cover crops, and cus
   assert.equal(fhd169.sh, 900);
   assert.equal(fhd169.sy, 150);
 
-  // Portrait 9:16 on HD 720p sets long edge to 1280
   const portrait = computeTargetDimensions(1920, 1080, {
     resolutionPreset: 'hd720',
     customWidth: 1000,
@@ -41,7 +43,6 @@ test('computeTargetDimensions handles presets, aspect ratio cover crops, and cus
   assert.equal(portrait.height, 1280);
   assert.equal(portrait.width, 720);
 
-  // Custom width & height clamps out-of-bounds values safely
   const custom = computeTargetDimensions(1000, 1000, {
     resolutionPreset: 'custom',
     customWidth: 2400,
@@ -52,7 +53,7 @@ test('computeTargetDimensions handles presets, aspect ratio cover crops, and cus
   assert.equal(custom.height, 900);
 });
 
-test('formatTimestampParts formats manual date, time, Indonesian day, and custom day override', () => {
+test('formatTimestampParts formats manual date, time, location, coordinates, and custom notes', () => {
   const cfg = createDefaultTimestampConfig(new Date(2026, 11, 27, 16, 13, 40));
   cfg.clockMode = 'manual';
   cfg.manualDate = '2026-12-27';
@@ -60,6 +61,11 @@ test('formatTimestampParts formats manual date, time, Indonesian day, and custom
   cfg.showTimezone = false;
   cfg.dateFormat = 'id-long';
   cfg.timeFormat = '24h-sec';
+  cfg.latitude = -6.208763;
+  cfg.longitude = 106.845599;
+  cfg.accuracyMeters = 12;
+  cfg.locationTitle = 'Jl. M.H. Thamrin No. 1';
+  cfg.locationAddress = 'Menteng, Jakarta Pusat, DKI Jakarta';
   cfg.customLines = [
     { id: '1', text: 'Lokasi Proyek A', enabled: true },
     { id: '2', text: 'Tersembunyi', enabled: false },
@@ -71,17 +77,49 @@ test('formatTimestampParts formats manual date, time, Indonesian day, and custom
   assert.equal(parts.dateText, '27 Desember 2026');
   assert.equal(parts.timeText, '09:05:07');
   assert.equal(parts.dateTimeLine, 'Minggu, 27 Desember 2026 • 09:05:07');
+  assert.equal(parts.locationTitle, 'Jl. M.H. Thamrin No. 1');
+  assert.equal(parts.locationAddress, 'Menteng, Jakarta Pusat, DKI Jakarta');
+  assert.equal(parts.coordLine, '-6.208763°, 106.845599° (±12m)');
   assert.deepEqual(parts.customTextLines, ['Lokasi Proyek A', 'Petugas: Budi']);
 
-  // Custom day override + 12h format + numeric date
   cfg.customDayText = 'Hari Libur';
   cfg.dateFormat = 'numeric-dmy';
   cfg.timeFormat = '12h-sec';
   cfg.manualTime = '21:30:00';
+  cfg.coordFormat = 'dms';
+  cfg.showAddress = false;
   const customDayParts = formatTimestampParts(cfg);
   assert.equal(customDayParts.dayText, 'Hari Libur');
   assert.equal(customDayParts.dateText, '27/12/2026');
   assert.equal(customDayParts.timeText, '09:30:00 PM');
+  assert.equal(customDayParts.locationTitle, '');
+  assert.equal(customDayParts.locationAddress, '');
+  assert.match(customDayParts.coordLine, /6°12'31\.5"S\s+106°50'44\.2"E/);
+});
+
+test('geoMap utilities format coordinates, Web Mercator tiles, and Nominatim addresses accurately', () => {
+  assert.equal(formatCoordinates(-6.2, 106.816667, 'decimal'), '-6.200000°, 106.816667°');
+  assert.equal(formatCoordinates(0, 0, 'dms'), '0°00\'00.0"N  0°00\'00.0"E');
+  assert.equal(formatCoordinates(Number.NaN, 100, 'decimal'), '');
+
+  const tile0 = latLonToTileFraction(0, 0, 16);
+  assert.equal(tile0.n, 65536);
+  assert.ok(Math.abs(tile0.x - 32768) < 1e-6);
+  assert.ok(Math.abs(tile0.y - 32768) < 1e-6);
+
+  const addr = formatNominatimAddress({
+    name: 'Monumen Nasional',
+    address: {
+      road: 'Jl. Medan Merdeka Barat',
+      suburb: 'Gambir',
+      city: 'Jakarta Pusat',
+      state: 'DKI Jakarta',
+      postcode: '10110',
+      country: 'Indonesia'
+    }
+  });
+  assert.equal(addr.title, 'Monumen Nasional, Jl. Medan Merdeka Barat');
+  assert.equal(addr.subtitle, 'Gambir, Jakarta Pusat, DKI Jakarta 10110, Indonesia');
 });
 
 test('sanitizeStampText strips control characters and respects max length', () => {
