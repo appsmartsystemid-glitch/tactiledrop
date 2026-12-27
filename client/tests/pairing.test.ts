@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveOfflineQrPairing } from '../src/lib/pairing.ts';
+import {
+  clearTokenForHub,
+  loadTokenForHub,
+  persistTokenForHub,
+  resolveOfflineQrPairing
+} from '../src/lib/pairing.ts';
 
 test('resolveOfflineQrPairing verifies embedded PIN and returns token before switching hub', async () => {
   const events: string[] = [];
@@ -86,4 +91,51 @@ test('resolveOfflineQrPairing skips verification and clears stale token when QR 
     autoPaired: false,
     pinRejected: false
   });
+});
+
+test('persistTokenForHub, loadTokenForHub, and clearTokenForHub manage per-hub tokens safely', () => {
+  const store = new Map<string, string>();
+  const session = new Map<string, string>();
+  const prevLocal = (globalThis as { localStorage?: Storage }).localStorage;
+  const prevSession = (globalThis as { sessionStorage?: Storage }).sessionStorage;
+
+  (globalThis as { localStorage: Storage }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => store.clear(),
+    key: () => null,
+    length: 0
+  };
+  (globalThis as { sessionStorage: Storage }).sessionStorage = {
+    getItem: (k: string) => session.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      session.set(k, v);
+    },
+    removeItem: (k: string) => {
+      session.delete(k);
+    },
+    clear: () => session.clear(),
+    key: () => null,
+    length: 0
+  };
+
+  try {
+    persistTokenForHub('http://192.168.1.5:4747', 'tok-pc-1');
+    persistTokenForHub('http://127.0.0.1:4747', 'tok-loopback');
+    assert.equal(loadTokenForHub('http://192.168.1.5:4747'), 'tok-pc-1');
+    assert.equal(loadTokenForHub('http://127.0.0.1:4747'), null);
+
+    clearTokenForHub('http://192.168.1.5:4747');
+    assert.equal(loadTokenForHub('http://192.168.1.5:4747'), null);
+  } finally {
+    if (prevLocal === undefined) delete (globalThis as { localStorage?: Storage }).localStorage;
+    else (globalThis as { localStorage?: Storage }).localStorage = prevLocal;
+    if (prevSession === undefined) delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
+    else (globalThis as { sessionStorage?: Storage }).sessionStorage = prevSession;
+  }
 });

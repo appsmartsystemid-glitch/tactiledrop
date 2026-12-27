@@ -17,7 +17,7 @@ interface WaClipboardCardProps {
   targetName: string;
   sending: boolean;
   injectedDraft?: { key: number; text: string } | null;
-  onSendText: (text: string) => Promise<void>;
+  onSendText: (text: string) => Promise<void | boolean>;
   onDeleteClip: (id: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }

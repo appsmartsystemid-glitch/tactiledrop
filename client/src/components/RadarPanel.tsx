@@ -20,6 +20,7 @@ interface RadarPanelProps {
   onSelectTarget: (target: SelectedTarget) => void;
   onRefresh: () => void;
   onToggleNativeHost: () => void;
+  onReturnToSelfHost?: () => void;
 }
 
 function PlatformIcon({ platform }: { platform: string }) {
@@ -40,7 +41,8 @@ export function RadarPanel({
   selectedTarget,
   onSelectTarget,
   onRefresh,
-  onToggleNativeHost
+  onToggleNativeHost,
+  onReturnToSelfHost
 }: RadarPanelProps) {
   const otherWebPeers = webPeers.filter((peer) => peer.id !== currentClientId);
   const totalNearby = radarPeers.length + otherWebPeers.length;
@@ -61,6 +63,16 @@ export function RadarPanel({
         </div>
 
         <div className="panel-head-actions">
+          {isNativeApp && !isHost && onReturnToSelfHost && (
+            <button
+              type="button"
+              className="btn btn-subtle btn-sm"
+              onClick={onReturnToSelfHost}
+            >
+              <Smartphone size={14} aria-hidden="true" />
+              <span>HP Ini</span>
+            </button>
+          )}
           {isNativeApp && (
             <button
               type="button"

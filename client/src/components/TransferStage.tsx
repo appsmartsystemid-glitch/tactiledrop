@@ -36,7 +36,7 @@ interface TransferStageProps {
   onPickFolder: () => void;
   onOpenFolderModal: () => void;
   onOpenFolderExplorer: () => Promise<void>;
-  onUploadFiles: (files: File[]) => Promise<void>;
+  onUploadFiles: (files: File[]) => Promise<void | boolean>;
   onDeleteFile: (id: string) => Promise<void>;
   onNotify?: (msg: string) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;

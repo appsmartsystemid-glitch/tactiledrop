@@ -46,8 +46,11 @@ import {
 } from './lib/format';
 import {
   clearSessionToken,
+  clearTokenForHub,
+  loadTokenForHub,
   persistHubUrl,
   persistSessionToken,
+  persistTokenForHub,
   resolveOfflineQrPairing
 } from './lib/pairing';
 import {
@@ -96,6 +99,10 @@ export function App() {
 
   const [token, setToken] = useState<string | null>(() => {
     try {
+      if (isCapacitorNative()) {
+        const savedHub = localStorage.getItem('tactiledrop-hub-url') || '';
+        return loadTokenForHub(savedHub);
+      }
       return sessionStorage.getItem('tactiledrop-token');
     } catch {
       return null;
@@ -140,7 +147,9 @@ export function App() {
     try {
       const urlRoom = new URLSearchParams(window.location.search).get('online');
       if (urlRoom && /^[A-Z0-9-]{4,12}$/i.test(urlRoom.trim())) return 'online';
-      return sessionStorage.getItem('tactiledrop-mode') === 'online' ? 'online' : 'offline';
+      const savedMode =
+        sessionStorage.getItem('tactiledrop-mode') || localStorage.getItem('tactiledrop-mode');
+      return savedMode === 'online' ? 'online' : 'offline';
     } catch {
       return 'offline';
     }
@@ -151,12 +160,16 @@ export function App() {
       if (urlRoom && /^[A-Z0-9-]{4,12}$/i.test(urlRoom.trim())) {
         const clean = normalizeRoomCode(urlRoom);
         sessionStorage.setItem('tactiledrop-online-room', clean);
+        localStorage.setItem('tactiledrop-online-room', clean);
         return clean;
       }
-      const saved = sessionStorage.getItem('tactiledrop-online-room');
+      const saved =
+        sessionStorage.getItem('tactiledrop-online-room') ||
+        localStorage.getItem('tactiledrop-online-room');
       if (saved && /^[A-Z0-9-]{4,12}$/i.test(saved)) return saved;
       const fresh = generateOnlineRoomCode();
       sessionStorage.setItem('tactiledrop-online-room', fresh);
+      localStorage.setItem('tactiledrop-online-room', fresh);
       return fresh;
     } catch {
       return generateOnlineRoomCode();
@@ -264,12 +277,7 @@ export function App() {
         setBaseUrl(localHub);
         setHubUrlInput(localHub);
         setToken(null);
-        try {
-          localStorage.removeItem('tactiledrop-hub-url');
-          sessionStorage.removeItem('tactiledrop-token');
-        } catch {
-          // Ignore
-        }
+        setSelectedTarget({ kind: 'hub', id: 'hub', name: 'Semua Perangkat' });
         if (!silent) {
           notify(`Receiver HP aktif di ${status.localIp}:${status.port}`);
         }
@@ -346,7 +354,7 @@ export function App() {
       if (needsAuth) {
         if (token) {
           setToken(null);
-          clearSessionToken();
+          clearTokenForHub(requestedBaseUrl);
         }
         if (transferModeRef.current !== 'offline' || qrPairingRef.current) {
           return;
@@ -603,6 +611,11 @@ export function App() {
       const countText =
         payload.files.length > 0 ? `${payload.files.length} file` : 'teks WhatsApp';
       notify(`Siap kirim ${countText} ke ${activeTargetNameRef.current}`);
+      void scanNativePeers().then((peers) => {
+        if (active && peers.length > 0) {
+          setServerInfo((prev) => (prev ? { ...prev, radarPeers: peers } : prev));
+        }
+      });
     };
 
     void consumePendingNativeOnlineRoom().then((room) => {
@@ -643,6 +656,7 @@ export function App() {
   useEffect(() => {
     try {
       sessionStorage.setItem('tactiledrop-mode', transferMode);
+      localStorage.setItem('tactiledrop-mode', transferMode);
     } catch {
       // Ignore
     }
@@ -656,6 +670,7 @@ export function App() {
 
     try {
       sessionStorage.setItem('tactiledrop-online-room', onlineRoomCode);
+      localStorage.setItem('tactiledrop-online-room', onlineRoomCode);
     } catch {
       // Ignore
     }
@@ -750,7 +765,7 @@ export function App() {
     try {
       const res = await verifyPairingPin(baseUrl, pinInput, myName, detectClientPlatform());
       setToken(res.token);
-      sessionStorage.setItem('tactiledrop-token', res.token);
+      persistTokenForHub(baseUrl, res.token);
       pinDialogRef.current?.close();
       setPinInput('');
       notify('Perangkat berhasil dipasangkan!');
@@ -788,12 +803,12 @@ export function App() {
     });
   }
 
-  async function handleUploadFiles(picked: File[]) {
+  async function handleUploadFiles(picked: File[]): Promise<boolean> {
     if (transferMode === 'online') {
       const session = onlineSessionRef.current;
       if (!session) {
         notify('Sesi Mode Online belum siap.');
-        return;
+        return false;
       }
       setUploading(true);
       setUploadProgress({ loaded: 0, total: 100, percent: 0, speedBps: 0 });
@@ -805,13 +820,14 @@ export function App() {
         );
         setOnlineFiles((prev) => [...sentItems.reverse(), ...prev]);
         notify(`${picked.length} file berhasil dikirim.`);
+        return true;
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Gagal mengirim file di Mode Online.');
+        return false;
       } finally {
         setUploading(false);
         setUploadProgress(null);
       }
-      return;
     }
 
     const targetUrl =
@@ -840,7 +856,7 @@ export function App() {
           setWaitingApproval(false);
           if (!accepted) {
             notify('Pengiriman ditolak oleh Desktop.');
-            return;
+            return false;
           }
         }
         approvalId = req.approvalId;
@@ -861,8 +877,10 @@ export function App() {
       });
       notify(`${picked.length} file terkirim ke ${activeTargetName}.`);
       await loadHub();
+      return true;
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal mengirim file.');
+      return false;
     } finally {
       setWaitingApproval(false);
       setUploading(false);
@@ -870,24 +888,25 @@ export function App() {
     }
   }
 
-  async function handleSendText(text: string) {
+  async function handleSendText(text: string): Promise<boolean> {
     if (transferMode === 'online') {
       const session = onlineSessionRef.current;
       if (!session) {
         notify('Sesi Mode Online belum siap.');
-        return;
+        return false;
       }
       setSendingText(true);
       try {
         const clip = await session.sendText(text, onlineSelectedPeerId ?? undefined);
         setOnlineClips((prev) => [clip, ...prev]);
         notify('Teks WA terkirim.');
+        return true;
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Gagal mengirim teks.');
+        return false;
       } finally {
         setSendingText(false);
       }
-      return;
     }
 
     setSendingText(true);
@@ -921,8 +940,10 @@ export function App() {
       }
       notify(`Teks WA terkirim ke ${activeTargetName}.`);
       await loadHub();
+      return true;
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal mengirim teks.');
+      return false;
     } finally {
       setSendingText(false);
     }
@@ -1223,17 +1244,40 @@ export function App() {
   const activeTargetNameRef = useRef(activeTargetName);
   activeTargetNameRef.current = activeTargetName;
 
+  const needsOfflineTargetForShare =
+    transferMode === 'offline' &&
+    isNative &&
+    Boolean(serverInfo?.isHost) &&
+    selectedTarget.kind === 'hub';
+  const onlineHasNoPeers = transferMode === 'online' && onlinePeers.length === 0;
+
+  function connectToNativePeer(peer: { name: string; url: string }) {
+    const cachedToken = loadTokenForHub(peer.url);
+    activeBaseUrlRef.current = peer.url;
+    setTransferMode('offline');
+    explicitRemoteConnectRef.current = true;
+    setToken(cachedToken);
+    setBaseUrl(peer.url);
+    setHubUrlInput(peer.url);
+    setSelectedTarget({ kind: 'hub', id: 'hub', name: peer.name });
+    persistHubUrl(peer.url);
+    selectTab('files');
+    notify(`Menghubungkan ke ${peer.name}...`);
+  }
+
   async function handleSendPendingShare() {
     if (!pendingShare || sendingPendingShare) return;
     setSendingPendingShare(true);
     try {
+      let ok = true;
       if (pendingShare.files.length > 0) {
         const webFiles = await resolveNativeSharedFilesToWebFiles(pendingShare.files);
-        await handleUploadFiles(webFiles);
+        ok = await handleUploadFiles(webFiles);
       }
-      if (pendingShare.text.trim()) {
-        await handleSendText(pendingShare.text.trim());
+      if (ok && pendingShare.text.trim()) {
+        ok = await handleSendText(pendingShare.text.trim());
       }
+      if (!ok) return;
       await discardNativeSharedFiles(pendingShare.files.map((f) => f.localPath));
       setPendingShare(null);
     } catch (err) {
@@ -1465,18 +1509,11 @@ export function App() {
                 onSelectTarget={(target) => {
                   if (
                     isNative &&
-                    !nativeRunning &&
                     target.kind === 'native-peer' &&
                     target.url &&
                     target.url !== baseUrl
                   ) {
-                    setBaseUrl(target.url);
-                    setHubUrlInput(target.url);
-                    setToken(null);
-                    clearSessionToken();
-                    persistHubUrl(target.url);
-                    selectTab('files');
-                    notify(`Menghubungkan ke ${target.name}...`);
+                    connectToNativePeer({ name: target.name, url: target.url });
                     return;
                   }
                   setSelectedTarget(target);
@@ -1484,6 +1521,9 @@ export function App() {
                 }}
                 onRefresh={loadHub}
                 onToggleNativeHost={handleToggleNativeHost}
+                onReturnToSelfHost={() => {
+                  void startLocalApkReceiver(false);
+                }}
               />
 
               <PairingDock
@@ -1565,29 +1605,99 @@ export function App() {
                 <pre className="share-inbox-text">{pendingShare.text}</pre>
               )}
 
-              <div className="share-inbox-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={sendingPendingShare || uploading || sendingText}
-                  onClick={handleSendPendingShare}
-                >
-                  <Send size={14} aria-hidden="true" />
-                  {sendingPendingShare
-                    ? 'Mengirim...'
-                    : `Kirim ke ${activeTargetName}`}
-                </button>
-                {pendingShare.text && (
-                  <button
-                    type="button"
-                    className="btn btn-subtle btn-sm"
-                    disabled={sendingPendingShare}
-                    onClick={handleEditPendingShareText}
-                  >
-                    Edit Teks
-                  </button>
-                )}
-              </div>
+              {needsOfflineTargetForShare ? (
+                <>
+                  <p className="panel-kicker" style={{ margin: 0 }}>
+                    {(serverInfo?.radarPeers.length ?? 0) > 0
+                      ? 'Pilih PC (HayyanDrop.bat) atau HP tujuan untuk mengirim:'
+                      : 'Belum terhubung ke PC (HayyanDrop.bat) atau HP lain. Scan QR PC atau gunakan Mode Online:'}
+                  </p>
+                  <div className="share-inbox-actions">
+                    {(serverInfo?.radarPeers ?? []).map((peer) => (
+                      <button
+                        key={peer.deviceId}
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={sendingPendingShare}
+                        onClick={() => connectToNativePeer({ name: peer.name, url: peer.url })}
+                      >
+                        <Laptop size={14} aria-hidden="true" />
+                        Hubungkan ke {peer.name}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={`btn ${(serverInfo?.radarPeers.length ?? 0) > 0 ? 'btn-subtle' : 'btn-primary'} btn-sm`}
+                      onClick={openQrScanner}
+                    >
+                      <ScanLine size={14} aria-hidden="true" />
+                      Scan QR PC
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-subtle btn-sm"
+                      onClick={() => {
+                        setTransferMode('online');
+                        selectTab('connect');
+                      }}
+                    >
+                      <Globe size={14} aria-hidden="true" />
+                      Mode Online
+                    </button>
+                    {pendingShare.text && (
+                      <button
+                        type="button"
+                        className="btn btn-subtle btn-sm"
+                        disabled={sendingPendingShare}
+                        onClick={handleEditPendingShareText}
+                      >
+                        Edit Teks
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {onlineHasNoPeers && (
+                    <p className="panel-kicker" style={{ margin: 0 }}>
+                      Ruang Online <strong className="mono">{onlineRoomCode}</strong>: belum ada PC/HP lain bergabung.
+                    </p>
+                  )}
+                  <div className="share-inbox-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={sendingPendingShare || uploading || sendingText || onlineHasNoPeers}
+                      onClick={handleSendPendingShare}
+                    >
+                      <Send size={14} aria-hidden="true" />
+                      {sendingPendingShare
+                        ? 'Mengirim...'
+                        : `Kirim ke ${activeTargetName}`}
+                    </button>
+                    {onlineHasNoPeers && (
+                      <button
+                        type="button"
+                        className="btn btn-subtle btn-sm"
+                        onClick={() => selectTab('connect')}
+                      >
+                        <QrCode size={14} aria-hidden="true" />
+                        Lihat Kode Ruang
+                      </button>
+                    )}
+                    {pendingShare.text && (
+                      <button
+                        type="button"
+                        className="btn btn-subtle btn-sm"
+                        disabled={sendingPendingShare}
+                        onClick={handleEditPendingShareText}
+                      >
+                        Edit Teks
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           )}
 
