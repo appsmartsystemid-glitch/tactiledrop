@@ -75,7 +75,111 @@ export function findChromiumAppBrowser(): string | null {
   return null;
 }
 
-function getAppProfileDir(browserExe: string): string {
+const VOLATILE_PROFILE_DBS = [
+  'History',
+  'History-journal',
+  'History-wal',
+  'History-shm',
+  'Top Sites',
+  'Top Sites-journal',
+  'Visited Links',
+  'Web Data',
+  'Web Data-journal',
+  'Account Web Data',
+  'Account Web Data-journal',
+  'Favicons',
+  'Favicons-journal',
+  'Shortcuts',
+  'Shortcuts-journal',
+  'DIPS',
+  'DIPS-wal',
+  'DIPS-shm',
+  'MediaDeviceSalts',
+  'MediaDeviceSalts-journal',
+  'Login Data',
+  'Login Data For Account',
+  'Network Action Predictor',
+  'Network Action Predictor-journal'
+];
+
+function safeUnlink(filePath: string): void {
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Ignore locked or already-removed files
+  }
+}
+
+/**
+ * Repairs unclean-exit markers and volatile SQLite crash journals in HayyanDrop's
+ * isolated browser profile while preserving Local Storage (device name, room code, settings).
+ */
+export function prepareCleanAppProfile(profileDir: string): void {
+  const lockPath = path.join(profileDir, 'lockfile');
+  if (fs.existsSync(lockPath)) {
+    try {
+      // On Windows an active browser holds an exclusive lock on lockfile; only stale locks unlink.
+      fs.unlinkSync(lockPath);
+    } catch {
+      return;
+    }
+  }
+
+  const localStatePath = path.join(profileDir, 'Local State');
+  if (fs.existsSync(localStatePath)) {
+    try {
+      JSON.parse(fs.readFileSync(localStatePath, 'utf8'));
+    } catch {
+      safeUnlink(localStatePath);
+    }
+  }
+
+  const defaultDir = path.join(profileDir, 'Default');
+  if (!fs.existsSync(defaultDir)) return;
+
+  const prefsPath = path.join(defaultDir, 'Preferences');
+  const securePrefsPath = path.join(defaultDir, 'Secure Preferences');
+  let hadUncleanExit = false;
+
+  if (fs.existsSync(prefsPath)) {
+    try {
+      const prefs = JSON.parse(fs.readFileSync(prefsPath, 'utf8')) as {
+        profile?: { exit_type?: string; exited_cleanly?: boolean };
+      };
+      if (prefs.profile) {
+        if (prefs.profile.exit_type !== 'Normal' || prefs.profile.exited_cleanly === false) {
+          hadUncleanExit = true;
+          prefs.profile.exit_type = 'Normal';
+          prefs.profile.exited_cleanly = true;
+          fs.writeFileSync(prefsPath, JSON.stringify(prefs), 'utf8');
+        }
+      }
+    } catch {
+      hadUncleanExit = true;
+      safeUnlink(prefsPath);
+      safeUnlink(securePrefsPath);
+    }
+  }
+
+  if (fs.existsSync(securePrefsPath)) {
+    try {
+      JSON.parse(fs.readFileSync(securePrefsPath, 'utf8'));
+    } catch {
+      hadUncleanExit = true;
+      safeUnlink(securePrefsPath);
+    }
+  }
+
+  if (hadUncleanExit) {
+    for (const dbFile of VOLATILE_PROFILE_DBS) {
+      safeUnlink(path.join(defaultDir, dbFile));
+    }
+  }
+}
+
+function getAppProfileDir(browserExe: string, repairIfUnlocked: boolean): string {
   const localAppData = process.env.LOCALAPPDATA ?? os.tmpdir();
   const exeName = path.basename(browserExe).toLowerCase();
   const suffix = exeName.includes('chrome')
@@ -85,6 +189,9 @@ function getAppProfileDir(browserExe: string): string {
       : 'brave';
   const dir = path.join(localAppData, 'HayyanDrop', `app-profile-${suffix}`);
   fs.mkdirSync(dir, { recursive: true });
+  if (repairIfUnlocked) {
+    prepareCleanAppProfile(dir);
+  }
   return dir;
 }
 
@@ -113,7 +220,7 @@ export function launchDesktopAppWindow(
     return { mode: 'default-browser', waitPromise: Promise.resolve() };
   }
 
-  const profileDir = getAppProfileDir(browserExe);
+  const profileDir = getAppProfileDir(browserExe, options?.waitForExit !== false);
   const launchedAt = Date.now();
   const child = spawn(
     browserExe,
@@ -122,6 +229,8 @@ export function launchDesktopAppWindow(
       `--user-data-dir=${profileDir}`,
       '--no-first-run',
       '--no-default-browser-check',
+      '--disable-extensions',
+      '--disable-sync',
       '--disable-background-mode',
       '--window-size=1180,780'
     ],
