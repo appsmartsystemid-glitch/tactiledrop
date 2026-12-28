@@ -10,9 +10,14 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.hardware.SensorManager;
+import android.hardware.display.DisplayManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
@@ -22,6 +27,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.util.Base64;
+import android.util.Size;
+import android.view.OrientationEventListener;
+import android.view.Surface;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import androidx.core.content.ContextCompat;
@@ -57,6 +66,7 @@ import java.net.Socket;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -75,6 +85,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -120,6 +131,12 @@ public class TactileLocalTransferPlugin extends Plugin {
     private static boolean sharePreparing = false;
     private static final int MAX_SHARE_FILES = 50;
     private static final int MAX_SHARE_TEXT_CHARS = 100_000;
+    private static final int MAX_BASE64_BYTES = 45 * 1024 * 1024;
+
+    private OrientationEventListener orientationListener = null;
+    private DisplayManager.DisplayListener displayListener = null;
+    private volatile int lastPhysicalUprightCW = 0;
+    private volatile int lastEmittedRelativeCW = -1;
 
     private static class PendingShareStream {
         final InputStream input;
@@ -397,12 +414,15 @@ public class TactileLocalTransferPlugin extends Plugin {
     public void shareToExternal(PluginCall call) {
         String rawText = call.getString("text");
         String rawUrl = call.getString("url");
+        String rawDataBase64 = call.getString("dataBase64");
         String rawFilename = call.getString("filename");
         String rawMime = call.getString("mimeType");
         boolean targetWhatsApp = Boolean.TRUE.equals(call.getBoolean("targetWhatsApp", false));
         String safeText = sanitizeShareText(rawText);
 
-        if ((rawUrl == null || rawUrl.trim().isEmpty()) && safeText.isEmpty()) {
+        boolean hasUrl = rawUrl != null && !rawUrl.trim().isEmpty();
+        boolean hasBase64 = rawDataBase64 != null && !rawDataBase64.trim().isEmpty();
+        if (!hasUrl && !hasBase64 && safeText.isEmpty()) {
             call.reject("Tidak ada konten untuk dibagikan.");
             return;
         }
@@ -411,7 +431,37 @@ public class TactileLocalTransferPlugin extends Plugin {
             HttpURLConnection conn = null;
             try {
                 Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                if (rawUrl != null && !rawUrl.trim().isEmpty()) {
+                if (hasBase64) {
+                    byte[] decoded = decodeBase64Payload(rawDataBase64);
+                    String candidateName = (rawFilename != null && !rawFilename.trim().isEmpty())
+                        ? rawFilename.trim()
+                        : ("HayyanDrop_" + System.currentTimeMillis() + ".jpg");
+                    String safeName = sanitizeFilenameStatic(candidateName);
+
+                    File outDir = new File(getContext().getCacheDir(), "shared_out");
+                    if (!outDir.exists()) outDir.mkdirs();
+                    cleanupOldCacheFiles(outDir, 60 * 60 * 1000L);
+                    File outFile = resolveUniqueFileStatic(outDir, safeName);
+
+                    try (OutputStream out = new BufferedOutputStream(new FileOutputStream(outFile), 65536)) {
+                        out.write(decoded);
+                    }
+
+                    String resolvedMime = (rawMime != null && !rawMime.trim().isEmpty())
+                        ? rawMime.trim()
+                        : guessMimeType(safeName);
+                    Uri contentUri = FileProvider.getUriForFile(
+                        getContext(),
+                        getContext().getPackageName() + ".fileprovider",
+                        outFile
+                    );
+                    shareIntent.setType(resolvedMime);
+                    shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                    shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (!safeText.isEmpty()) {
+                        shareIntent.putExtra(Intent.EXTRA_TEXT, safeText);
+                    }
+                } else if (hasUrl) {
                     URL url = new URL(rawUrl.trim());
                     String proto = url.getProtocol().toLowerCase(Locale.ROOT);
                     if (!"http".equals(proto) && !"https".equals(proto)) {
@@ -636,6 +686,678 @@ public class TactileLocalTransferPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void downloadBase64File(PluginCall call) {
+        String rawDataBase64 = call.getString("dataBase64");
+        String rawFilename = call.getString("filename");
+        String rawMime = call.getString("mimeType");
+        if (rawDataBase64 == null || rawDataBase64.trim().isEmpty()) {
+            call.reject("Data file kosong.");
+            return;
+        }
+
+        executor.execute(() -> {
+            try {
+                byte[] bytes = decodeBase64Payload(rawDataBase64);
+                String safeName = sanitizeFilename(
+                    rawFilename != null && !rawFilename.trim().isEmpty()
+                        ? rawFilename.trim()
+                        : ("HayyanDrop_" + System.currentTimeMillis())
+                );
+                String mime = (rawMime != null && !rawMime.trim().isEmpty())
+                    ? rawMime.trim()
+                    : guessMimeType(safeName);
+                File privateDir = getPrivateDownloadDir();
+                File localFile = resolveUniqueFile(privateDir, safeName);
+                try (OutputStream out = new BufferedOutputStream(new FileOutputStream(localFile), 65536)) {
+                    out.write(bytes);
+                }
+                String exportedName = exportToPublicDownloads(localFile, safeName, mime);
+                JSObject res = new JSObject();
+                res.put("saved", true);
+                res.put("filename", exportedName);
+                res.put("location", "Downloads/HayyanDrop");
+                call.resolve(res);
+            } catch (Exception err) {
+                call.reject(err.getMessage() != null ? err.getMessage() : "Gagal menyimpan file ke HP.");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void saveTimestampPhoto(PluginCall call) {
+        String rawDataBase64 = call.getString("dataBase64");
+        String cleanRawDataBase64 = call.getString("rawDataBase64");
+        String metaJson = call.getString("metaJson");
+        String replaceUriStr = call.getString("replaceUri");
+        String rawFilename = call.getString("filename");
+        String rawMime = call.getString("mimeType");
+        if (rawDataBase64 == null || rawDataBase64.trim().isEmpty()) {
+            call.reject("Data foto tidak tersedia.");
+            return;
+        }
+
+        executor.execute(() -> {
+            try {
+                byte[] bytes = decodeBase64Payload(rawDataBase64);
+                byte[] cleanRawBytes = (cleanRawDataBase64 != null && !cleanRawDataBase64.trim().isEmpty())
+                    ? decodeBase64Payload(cleanRawDataBase64)
+                    : null;
+                String candidate = (rawFilename != null && !rawFilename.trim().isEmpty())
+                    ? rawFilename.trim()
+                    : ("HayyanDrop_TS_" + System.currentTimeMillis() + ".jpg");
+                String safeName = sanitizeFilename(candidate);
+                String mime = (rawMime != null && !rawMime.trim().isEmpty())
+                    ? rawMime.trim()
+                    : guessMimeType(safeName);
+
+                Context ctx = getContext();
+                if (ctx == null) {
+                    call.reject("Konteks aplikasi tidak tersedia.");
+                    return;
+                }
+
+                String savedUriStr = "";
+                String finalName = safeName;
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = ctx.getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Images.Media.MIME_TYPE, mime);
+                    values.put(
+                        MediaStore.Images.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_PICTURES + "/HayyanDrop"
+                    );
+                    values.put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis());
+                    values.put(MediaStore.Images.Media.IS_PENDING, 1);
+
+                    Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) {
+                        call.reject("Gagal membuat entri Galeri.");
+                        return;
+                    }
+                    try (OutputStream out = resolver.openOutputStream(uri)) {
+                        if (out == null) {
+                            resolver.delete(uri, null, null);
+                            call.reject("Gagal menulis foto ke Galeri.");
+                            return;
+                        }
+                        out.write(bytes);
+                    } catch (Exception writeErr) {
+                        try { resolver.delete(uri, null, null); } catch (Exception ignored) {}
+                        throw writeErr;
+                    }
+                    values.clear();
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    resolver.update(uri, values, null, null);
+                    savedUriStr = uri.toString();
+                    String queriedName = queryUriDisplayName(resolver, uri, mime);
+                    if (queriedName != null && !queriedName.isEmpty()) {
+                        finalName = queriedName;
+                    }
+                } else {
+                    File picDir = new File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                        "HayyanDrop"
+                    );
+                    if (!picDir.exists()) picDir.mkdirs();
+                    File destFile = resolveUniqueFile(picDir, safeName);
+                    try (OutputStream out = new BufferedOutputStream(new FileOutputStream(destFile), 65536)) {
+                        out.write(bytes);
+                    }
+                    MediaScannerConnection.scanFile(
+                        ctx,
+                        new String[]{destFile.getAbsolutePath()},
+                        new String[]{mime},
+                        null
+                    );
+                    savedUriStr = Uri.fromFile(destFile).toString();
+                    finalName = destFile.getName();
+                }
+
+                boolean hasDraft = false;
+                if (cleanRawBytes != null && metaJson != null && !metaJson.trim().isEmpty()) {
+                    hasDraft = saveTimestampDraft(ctx, savedUriStr, cleanRawBytes, metaJson);
+                }
+
+                if (replaceUriStr != null && !replaceUriStr.trim().isEmpty() && !replaceUriStr.trim().equals(savedUriStr)) {
+                    try {
+                        Uri oldUri = Uri.parse(replaceUriStr.trim());
+                        if (isAllowedGalleryUri(oldUri)) {
+                            if ("file".equalsIgnoreCase(oldUri.getScheme()) && oldUri.getPath() != null) {
+                                File oldFile = new File(oldUri.getPath());
+                                if (oldFile.exists()) oldFile.delete();
+                            } else {
+                                ctx.getContentResolver().delete(oldUri, null, null);
+                            }
+                            deleteTimestampDraft(ctx, replaceUriStr.trim());
+                        }
+                    } catch (Exception ignored) {}
+                }
+
+                JSObject res = new JSObject();
+                res.put("saved", true);
+                res.put("filename", finalName);
+                res.put("location", "Pictures/HayyanDrop");
+                res.put("uri", savedUriStr);
+                res.put("mimeType", mime);
+                res.put("hasEditableDraft", hasDraft);
+                call.resolve(res);
+            } catch (Exception err) {
+                call.reject(err.getMessage() != null ? err.getMessage() : "Gagal menyimpan foto ke Galeri.");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void listTimestampPhotos(PluginCall call) {
+        executor.execute(() -> {
+            JSArray items = new JSArray();
+            Context ctx = getContext();
+            if (ctx == null) {
+                JSObject res = new JSObject();
+                res.put("items", items);
+                call.resolve(res);
+                return;
+            }
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = ctx.getContentResolver();
+                    String[] projection = new String[]{
+                        MediaStore.Images.Media._ID,
+                        MediaStore.Images.Media.DISPLAY_NAME,
+                        MediaStore.Images.Media.MIME_TYPE,
+                        MediaStore.Images.Media.DATE_ADDED
+                    };
+                    String selection = MediaStore.Images.Media.RELATIVE_PATH + " LIKE ?";
+                    String[] selectionArgs = new String[]{Environment.DIRECTORY_PICTURES + "/HayyanDrop%"};
+                    String sortOrder = MediaStore.Images.Media.DATE_ADDED + " DESC";
+
+                    try (Cursor cursor = resolver.query(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        projection,
+                        selection,
+                        selectionArgs,
+                        sortOrder
+                    )) {
+                        if (cursor != null) {
+                            int idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID);
+                            int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME);
+                            int mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE);
+                            int dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED);
+
+                            while (cursor.moveToNext() && items.length() < 24) {
+                                long id = cursor.getLong(idCol);
+                                String name = cursor.getString(nameCol);
+                                String mime = cursor.getString(mimeCol);
+                                long dateAddedSec = cursor.getLong(dateCol);
+                                Uri itemUri = Uri.withAppendedPath(
+                                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                    String.valueOf(id)
+                                );
+                                String thumb = buildThumbnailDataUrl(resolver, itemUri);
+                                if (thumb == null) continue;
+
+                                JSObject entry = new JSObject();
+                                entry.put("id", String.valueOf(id));
+                                entry.put("uri", itemUri.toString());
+                                entry.put("filename", name != null ? name : ("HayyanDrop_" + id + ".jpg"));
+                                entry.put("mimeType", mime != null ? mime : "image/jpeg");
+                                entry.put("dateAdded", dateAddedSec * 1000L);
+                                entry.put("thumbDataUrl", thumb);
+                                entry.put("hasEditableDraft", hasTimestampDraft(ctx, itemUri.toString()));
+                                items.put(entry);
+                            }
+                        }
+                    }
+                } else {
+                    File picDir = new File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                        "HayyanDrop"
+                    );
+                    File[] files = picDir.exists() ? picDir.listFiles() : null;
+                    if (files != null) {
+                        List<File> list = new ArrayList<>();
+                        for (File f : files) {
+                            if (f.isFile()) list.add(f);
+                        }
+                        Collections.sort(list, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                        for (File f : list) {
+                            if (items.length() >= 24) break;
+                            String thumb = buildThumbnailDataUrlFromFile(f);
+                            if (thumb == null) continue;
+                            String uriStr = Uri.fromFile(f).toString();
+                            JSObject entry = new JSObject();
+                            entry.put("id", f.getName());
+                            entry.put("uri", uriStr);
+                            entry.put("filename", f.getName());
+                            entry.put("mimeType", guessMimeType(f.getName()));
+                            entry.put("dateAdded", f.lastModified());
+                            entry.put("thumbDataUrl", thumb);
+                            entry.put("hasEditableDraft", hasTimestampDraft(ctx, uriStr));
+                            items.put(entry);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Return available items safely
+            }
+
+            JSObject res = new JSObject();
+            res.put("items", items);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void readTimestampPhoto(PluginCall call) {
+        String rawUri = call.getString("uri");
+        if (rawUri == null || rawUri.trim().isEmpty()) {
+            call.reject("URI foto tidak valid.");
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                Uri uri = Uri.parse(rawUri.trim());
+                if (!isAllowedGalleryUri(uri)) {
+                    call.reject("Akses URI foto tidak diizinkan.");
+                    return;
+                }
+                Context ctx = getContext();
+                ContentResolver resolver = ctx.getContentResolver();
+                String mime = resolver.getType(uri);
+                String name = queryUriDisplayName(resolver, uri, mime);
+                byte[] bytes;
+                try (InputStream in = resolver.openInputStream(uri);
+                     ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                    if (in == null) {
+                        call.reject("Foto tidak dapat dibuka.");
+                        return;
+                    }
+                    byte[] buf = new byte[65536];
+                    int n;
+                    int total = 0;
+                    while ((n = in.read(buf)) > 0) {
+                        total += n;
+                        if (total > MAX_BASE64_BYTES) {
+                            call.reject("Ukuran foto melebihi batas.");
+                            return;
+                        }
+                        baos.write(buf, 0, n);
+                    }
+                    bytes = baos.toByteArray();
+                }
+
+                JSObject res = new JSObject();
+                res.put("dataBase64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+                res.put("mimeType", mime != null && !mime.isEmpty() ? mime : guessMimeType(name));
+                res.put("filename", name);
+
+                String key = draftKeyForUri(uri.toString());
+                File draftsDir = getDraftsDir(ctx);
+                File rawFile = key != null ? new File(draftsDir, key + ".raw") : null;
+                File metaFile = key != null ? new File(draftsDir, key + ".json") : null;
+                if (rawFile != null && metaFile != null && rawFile.isFile() && metaFile.isFile()) {
+                    try {
+                        byte[] rawBytes = readFileBytesBounded(rawFile);
+                        byte[] metaBytes = readFileBytesBounded(metaFile);
+                        if (rawBytes != null && metaBytes != null) {
+                            res.put("hasEditableDraft", true);
+                            res.put("rawDataBase64", Base64.encodeToString(rawBytes, Base64.NO_WRAP));
+                            res.put("metaJson", new String(metaBytes, StandardCharsets.UTF_8));
+                        } else {
+                            res.put("hasEditableDraft", false);
+                        }
+                    } catch (Exception ignored) {
+                        res.put("hasEditableDraft", false);
+                    }
+                } else {
+                    res.put("hasEditableDraft", false);
+                }
+
+                call.resolve(res);
+            } catch (Exception err) {
+                call.reject(err.getMessage() != null ? err.getMessage() : "Gagal membaca foto.");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void deleteTimestampPhoto(PluginCall call) {
+        String rawUri = call.getString("uri");
+        if (rawUri == null || rawUri.trim().isEmpty()) {
+            call.reject("URI foto tidak valid.");
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                Uri uri = Uri.parse(rawUri.trim());
+                if (!isAllowedGalleryUri(uri)) {
+                    call.reject("Akses URI foto tidak diizinkan.");
+                    return;
+                }
+                boolean deleted = false;
+                if ("file".equalsIgnoreCase(uri.getScheme()) && uri.getPath() != null) {
+                    File f = new File(uri.getPath());
+                    deleted = f.exists() && f.delete();
+                } else {
+                    int rows = getContext().getContentResolver().delete(uri, null, null);
+                    deleted = rows > 0;
+                }
+                deleteTimestampDraft(getContext(), uri.toString());
+                JSObject res = new JSObject();
+                res.put("deleted", deleted);
+                call.resolve(res);
+            } catch (Exception err) {
+                call.reject(err.getMessage() != null ? err.getMessage() : "Gagal menghapus foto.");
+            }
+        });
+    }
+
+    private File getDraftsDir(Context ctx) {
+        File dir = new File(ctx.getFilesDir(), "ts_drafts");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private String draftKeyForUri(String uriStr) {
+        if (uriStr == null || uriStr.isEmpty()) return null;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(uriStr.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 16 && i < digest.length; i++) {
+                sb.append(String.format(Locale.ROOT, "%02x", digest[i] & 0xff));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private boolean hasTimestampDraft(Context ctx, String uriStr) {
+        String key = draftKeyForUri(uriStr);
+        if (key == null) return false;
+        File dir = getDraftsDir(ctx);
+        return new File(dir, key + ".raw").isFile() && new File(dir, key + ".json").isFile();
+    }
+
+    private boolean saveTimestampDraft(Context ctx, String uriStr, byte[] rawBytes, String metaJson) {
+        String key = draftKeyForUri(uriStr);
+        if (key == null) return false;
+        try {
+            File dir = getDraftsDir(ctx);
+            File rawFile = new File(dir, key + ".raw");
+            File metaFile = new File(dir, key + ".json");
+            try (OutputStream out = new BufferedOutputStream(new FileOutputStream(rawFile), 65536)) {
+                out.write(rawBytes);
+            }
+            try (OutputStream out = new BufferedOutputStream(new FileOutputStream(metaFile), 8192)) {
+                out.write(metaJson.getBytes(StandardCharsets.UTF_8));
+            }
+            pruneOldDrafts(dir, 30);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void deleteTimestampDraft(Context ctx, String uriStr) {
+        String key = draftKeyForUri(uriStr);
+        if (key == null) return;
+        File dir = getDraftsDir(ctx);
+        try { new File(dir, key + ".raw").delete(); } catch (Exception ignored) {}
+        try { new File(dir, key + ".json").delete(); } catch (Exception ignored) {}
+    }
+
+    private void pruneOldDrafts(File dir, int maxPairs) {
+        File[] metas = dir.listFiles((d, name) -> name.endsWith(".json"));
+        if (metas == null || metas.length <= maxPairs) return;
+        java.util.Arrays.sort(metas, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        int toRemove = metas.length - maxPairs;
+        for (int i = 0; i < toRemove; i++) {
+            String name = metas[i].getName();
+            String stem = name.substring(0, name.length() - 5);
+            try { metas[i].delete(); } catch (Exception ignored) {}
+            try { new File(dir, stem + ".raw").delete(); } catch (Exception ignored) {}
+        }
+    }
+
+    private byte[] readFileBytesBounded(File file) throws IOException {
+        if (file.length() > MAX_BASE64_BYTES) return null;
+        try (InputStream in = new BufferedInputStream(new FileInputStream(file), 65536);
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                baos.write(buf, 0, n);
+            }
+            return baos.toByteArray();
+        }
+    }
+
+    @PluginMethod
+    public void startOrientationWatch(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            JSObject res = new JSObject();
+            res.put("relativeRotationCW", 0);
+            res.put("physicalRotationCW", 0);
+            res.put("screenRotationCW", 0);
+            call.resolve(res);
+            return;
+        }
+
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        mainHandler.post(() -> {
+            stopOrientationWatchInternal();
+            lastEmittedRelativeCW = -1;
+
+            orientationListener = new OrientationEventListener(ctx, SensorManager.SENSOR_DELAY_UI) {
+                @Override
+                public void onOrientationChanged(int orientation) {
+                    if (orientation == OrientationEventListener.ORIENTATION_UNKNOWN) return;
+                    int nextPhysical = lastPhysicalUprightCW;
+                    if (orientation >= 332 || orientation <= 28) {
+                        nextPhysical = 0;
+                    } else if (orientation >= 62 && orientation <= 118) {
+                        nextPhysical = 270;
+                    } else if (orientation >= 152 && orientation <= 208) {
+                        nextPhysical = 180;
+                    } else if (orientation >= 242 && orientation <= 298) {
+                        nextPhysical = 90;
+                    }
+                    if (nextPhysical != lastPhysicalUprightCW) {
+                        lastPhysicalUprightCW = nextPhysical;
+                        emitOrientationIfChanged();
+                    }
+                }
+            };
+            if (orientationListener.canDetectOrientation()) {
+                orientationListener.enable();
+            }
+
+            DisplayManager dm = (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
+            if (dm != null) {
+                displayListener = new DisplayManager.DisplayListener() {
+                    @Override
+                    public void onDisplayAdded(int displayId) {}
+                    @Override
+                    public void onDisplayRemoved(int displayId) {}
+                    @Override
+                    public void onDisplayChanged(int displayId) {
+                        mainHandler.postDelayed(() -> emitOrientationIfChanged(), 60L);
+                    }
+                };
+                dm.registerDisplayListener(displayListener, mainHandler);
+            }
+
+            int screenCW = getScreenRotationCW();
+            int relCW = (lastPhysicalUprightCW - screenCW + 360) % 360;
+            lastEmittedRelativeCW = relCW;
+
+            JSObject res = new JSObject();
+            res.put("relativeRotationCW", relCW);
+            res.put("physicalRotationCW", lastPhysicalUprightCW);
+            res.put("screenRotationCW", screenCW);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void stopOrientationWatch(PluginCall call) {
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        mainHandler.post(this::stopOrientationWatchInternal);
+        JSObject res = new JSObject();
+        res.put("stopped", true);
+        call.resolve(res);
+    }
+
+    private void stopOrientationWatchInternal() {
+        try {
+            if (orientationListener != null) {
+                orientationListener.disable();
+                orientationListener = null;
+            }
+        } catch (Exception ignored) {}
+        try {
+            Context ctx = getContext();
+            if (displayListener != null && ctx != null) {
+                DisplayManager dm = (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
+                if (dm != null) dm.unregisterDisplayListener(displayListener);
+                displayListener = null;
+            }
+        } catch (Exception ignored) {}
+        lastEmittedRelativeCW = -1;
+    }
+
+    private int getScreenRotationCW() {
+        int rot = Surface.ROTATION_0;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                && getActivity() != null
+                && getActivity().getDisplay() != null) {
+                rot = getActivity().getDisplay().getRotation();
+            } else if (getActivity() != null) {
+                rot = getActivity().getWindowManager().getDefaultDisplay().getRotation();
+            }
+        } catch (Exception ignored) {}
+        if (rot == Surface.ROTATION_90) return 90;
+        if (rot == Surface.ROTATION_180) return 180;
+        if (rot == Surface.ROTATION_270) return 270;
+        return 0;
+    }
+
+    private void emitOrientationIfChanged() {
+        int screenCW = getScreenRotationCW();
+        int relCW = (lastPhysicalUprightCW - screenCW + 360) % 360;
+        if (relCW != lastEmittedRelativeCW) {
+            lastEmittedRelativeCW = relCW;
+            JSObject payload = new JSObject();
+            payload.put("relativeRotationCW", relCW);
+            payload.put("physicalRotationCW", lastPhysicalUprightCW);
+            payload.put("screenRotationCW", screenCW);
+            notifyListeners("deviceOrientation", payload, false);
+        }
+    }
+
+    private byte[] decodeBase64Payload(String raw) {
+        String clean = raw.trim();
+        int commaIdx = clean.indexOf(',');
+        if (clean.startsWith("data:") && commaIdx >= 0) {
+            clean = clean.substring(commaIdx + 1);
+        }
+        if (clean.length() > (MAX_BASE64_BYTES * 4L) / 3L + 64) {
+            throw new IllegalArgumentException("Ukuran file terlalu besar.");
+        }
+        return Base64.decode(clean, Base64.DEFAULT);
+    }
+
+    private boolean isAllowedGalleryUri(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        if ("content".equalsIgnoreCase(scheme)) {
+            return "media".equalsIgnoreCase(uri.getAuthority())
+                && uri.getPath() != null
+                && uri.getPath().contains("/images/");
+        }
+        if ("file".equalsIgnoreCase(scheme) && uri.getPath() != null) {
+            try {
+                File target = new File(uri.getPath()).getCanonicalFile();
+                File picDir = new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "HayyanDrop"
+                ).getCanonicalFile();
+                return target.getPath().startsWith(picDir.getPath() + File.separator);
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private String buildThumbnailDataUrl(ContentResolver resolver, Uri uri) {
+        Bitmap bmp = null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                bmp = resolver.loadThumbnail(uri, new Size(200, 200), null);
+            } else {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                try (InputStream in = resolver.openInputStream(uri)) {
+                    BitmapFactory.decodeStream(in, null, bounds);
+                }
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, 200);
+                try (InputStream in2 = resolver.openInputStream(uri)) {
+                    bmp = BitmapFactory.decodeStream(in2, null, opts);
+                }
+            }
+            if (bmp == null) return null;
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 76, baos);
+            return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+        }
+    }
+
+    private String buildThumbnailDataUrlFromFile(File file) {
+        Bitmap bmp = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, 200);
+            bmp = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            if (bmp == null) return null;
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 76, baos);
+            return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+        }
+    }
+
+    private int computeSampleSize(int width, int height, int reqSize) {
+        int inSampleSize = 1;
+        if (height > reqSize || width > reqSize) {
+            int halfH = height / 2;
+            int halfW = width / 2;
+            while ((halfH / inSampleSize) >= reqSize && (halfW / inSampleSize) >= reqSize) {
+                inSampleSize *= 2;
+            }
+        }
+        return Math.max(1, inSampleSize);
+    }
+
+    @PluginMethod
     public void getNativeLocation(PluginCall call) {
         if (getPermissionState("location") != PermissionState.GRANTED) {
             requestPermissionForAlias("location", call, "locationPermissionCallback");
@@ -676,34 +1398,56 @@ public class TactileLocalTransferPlugin extends Plugin {
 
         Location bestLast = pickBestLastKnownLocation(lm);
         long nowMs = System.currentTimeMillis();
-        if (bestLast != null && (nowMs - bestLast.getTime()) < 90_000L && bestLast.getAccuracy() <= 50f) {
+        if (bestLast != null
+            && (nowMs - bestLast.getTime()) < 60_000L
+            && (!bestLast.hasAccuracy() || bestLast.getAccuracy() <= 35f)) {
             call.resolve(locationToJs(bestLast));
             return;
         }
 
-        String provider = null;
+        List<String> providersToUse = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+            providersToUse.add(LocationManager.FUSED_PROVIDER);
+        }
         if (hasFine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-            provider = LocationManager.GPS_PROVIDER;
-        } else if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-            provider = LocationManager.NETWORK_PROVIDER;
-        } else if (bestLast != null) {
-            call.resolve(locationToJs(bestLast));
-            return;
-        } else {
-            call.reject("GPS dan lokasi jaringan sedang nonaktif.");
+            providersToUse.add(LocationManager.GPS_PROVIDER);
+        }
+        if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            providersToUse.add(LocationManager.NETWORK_PROVIDER);
+        }
+
+        if (providersToUse.isEmpty()) {
+            if (bestLast != null) {
+                call.resolve(locationToJs(bestLast));
+            } else {
+                call.reject("GPS dan lokasi jaringan sedang nonaktif.");
+            }
             return;
         }
 
         Handler mainHandler = new Handler(Looper.getMainLooper());
         final AtomicBoolean done = new AtomicBoolean(false);
-        final Location fallbackLoc = bestLast;
-        final String chosenProvider = provider;
+        final AtomicReference<Location> bestFix = new AtomicReference<>(
+            (bestLast != null && (nowMs - bestLast.getTime()) < 120_000L) ? bestLast : null
+        );
 
         mainHandler.post(() -> {
             final LocationListener listener = new LocationListener() {
                 @Override
                 public void onLocationChanged(Location loc) {
-                    if (done.compareAndSet(false, true)) {
+                    if (loc == null || done.get()) return;
+                    Location currentBest = bestFix.get();
+                    boolean isBetter = currentBest == null
+                        || (loc.hasAccuracy() && (!currentBest.hasAccuracy() || loc.getAccuracy() <= currentBest.getAccuracy()));
+                    if (isBetter) {
+                        bestFix.set(loc);
+                    }
+                    boolean isFastGoodFix = !loc.hasAccuracy()
+                        || loc.getAccuracy() <= 25f
+                        || LocationManager.GPS_PROVIDER.equals(loc.getProvider())
+                        || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && LocationManager.FUSED_PROVIDER.equals(loc.getProvider()));
+                    if (isFastGoodFix && done.compareAndSet(false, true)) {
                         try { lm.removeUpdates(this); } catch (Exception ignored) {}
                         call.resolve(locationToJs(loc));
                     }
@@ -717,21 +1461,24 @@ public class TactileLocalTransferPlugin extends Plugin {
                 public void onProviderDisabled(String p) {}
             };
 
-            try {
-                lm.requestLocationUpdates(chosenProvider, 0L, 0f, listener, Looper.getMainLooper());
-                if (!LocationManager.NETWORK_PROVIDER.equals(chosenProvider)
-                    && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 0L, 0f, listener, Looper.getMainLooper());
-                }
-            } catch (SecurityException se) {
+            boolean registeredAny = false;
+            for (String p : providersToUse) {
+                try {
+                    lm.requestLocationUpdates(p, 0L, 0f, listener, Looper.getMainLooper());
+                    registeredAny = true;
+                } catch (SecurityException se) {
+                    if (!registeredAny && done.compareAndSet(false, true)) {
+                        call.reject("Akses lokasi ditolak sistem.");
+                        return;
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            if (!registeredAny) {
                 if (done.compareAndSet(false, true)) {
-                    call.reject("Akses lokasi ditolak sistem.");
-                }
-                return;
-            } catch (Exception ex) {
-                if (done.compareAndSet(false, true)) {
-                    if (fallbackLoc != null) {
-                        call.resolve(locationToJs(fallbackLoc));
+                    Location chosen = bestFix.get() != null ? bestFix.get() : bestLast;
+                    if (chosen != null) {
+                        call.resolve(locationToJs(chosen));
                     } else {
                         call.reject("Gagal memulai pencarian GPS.");
                     }
@@ -742,15 +1489,16 @@ public class TactileLocalTransferPlugin extends Plugin {
             mainHandler.postDelayed(() -> {
                 if (done.compareAndSet(false, true)) {
                     try { lm.removeUpdates(listener); } catch (Exception ignored) {}
+                    Location collected = bestFix.get();
                     Location lateBest = pickBestLastKnownLocation(lm);
-                    Location chosen = lateBest != null ? lateBest : fallbackLoc;
+                    Location chosen = collected != null ? collected : (lateBest != null ? lateBest : bestLast);
                     if (chosen != null) {
                         call.resolve(locationToJs(chosen));
                     } else {
                         call.reject("Koordinat GPS belum ditemukan. Pastikan berada di area terbuka.");
                     }
                 }
-            }, 6000L);
+            }, 3200L);
         });
     }
 
@@ -795,6 +1543,7 @@ public class TactileLocalTransferPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        stopOrientationWatchInternal();
         shutdownServer();
         super.handleOnDestroy();
     }

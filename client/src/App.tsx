@@ -96,7 +96,11 @@ function getStoredColorScheme(): 'light dark' | 'light' | 'dark' {
 export function App() {
   const [baseUrl, setBaseUrl] = useState<string>(() => {
     if (isCapacitorNative()) {
-      return localStorage.getItem('tactiledrop-hub-url') || '';
+      const savedHub = localStorage.getItem('tactiledrop-hub-url') || '';
+      if (savedHub.includes('127.0.0.1') || savedHub.includes('localhost')) {
+        return '';
+      }
+      return savedHub;
     }
     return window.location.origin;
   });
@@ -105,6 +109,9 @@ export function App() {
     try {
       if (isCapacitorNative()) {
         const savedHub = localStorage.getItem('tactiledrop-hub-url') || '';
+        if (!savedHub || savedHub.includes('127.0.0.1') || savedHub.includes('localhost')) {
+          return null;
+        }
         return loadTokenForHub(savedHub);
       }
       return sessionStorage.getItem('tactiledrop-token');
@@ -244,7 +251,6 @@ export function App() {
   const qrPairingRef = useRef(false);
   const myNameRef = useRef(myName);
   myNameRef.current = myName;
-  const autoStartedNativeRef = useRef(false);
   const initialSyncDoneRef = useRef(false);
   const seenFileIdsRef = useRef<Set<string>>(new Set());
   const seenClipIdsRef = useRef<Set<string>>(new Set());
@@ -298,10 +304,6 @@ export function App() {
   const loadHub = useCallback(async () => {
     const requestedBaseUrl = baseUrl;
     if (!requestedBaseUrl) {
-      if (isNative && !autoStartedNativeRef.current) {
-        autoStartedNativeRef.current = true;
-        await startLocalApkReceiver(true);
-      }
       return;
     }
 
@@ -394,11 +396,6 @@ export function App() {
           explicitRemoteConnectRef.current = false;
           notify(`Gagal terhubung ke ${baseUrl}. Pastikan satu Wi-Fi/Hotspot atau gunakan Mode Online.`);
         }
-        if (!autoStartedNativeRef.current && !baseUrl.includes('127.0.0.1')) {
-          autoStartedNativeRef.current = true;
-          const started = await startLocalApkReceiver(true);
-          if (started) return;
-        }
         const peers = await scanNativePeers();
         if (peers.length > 0) {
           setServerInfo((prev) =>
@@ -425,7 +422,7 @@ export function App() {
         notify(err instanceof Error ? err.message : 'Gagal terhubung ke server lokal.');
       }
     }
-  }, [baseUrl, clientId, isNative, notify, startLocalApkReceiver, token]);
+  }, [baseUrl, clientId, isNative, notify, token]);
 
   useEffect(() => {
     loadHub();
@@ -1126,6 +1123,16 @@ export function App() {
     if (nativeRunning) {
       await stopNativeHost();
       setNativeRunning(false);
+      if (baseUrl.includes('127.0.0.1')) {
+        activeBaseUrlRef.current = '';
+        setBaseUrl('');
+        setHubUrlInput('http://192.168.1.10:4747');
+        setToken(null);
+        setServerInfo(null);
+        setFiles([]);
+        setClips([]);
+        setSelectedTarget({ kind: 'hub', id: 'hub', name: 'Semua Perangkat' });
+      }
       notify('Receiver offline HP dimatikan.');
       return;
     }
@@ -1769,7 +1776,7 @@ export function App() {
               onOpenFolderExplorer={handleOpenFolderExplorer}
               onUploadFiles={handleUploadFiles}
               onDeleteFile={handleDeleteFile}
-              onOpenTimestampCamera={() => setTimestampCameraOpen(true)}
+              onOpenTimestampCamera={isNative ? () => setTimestampCameraOpen(true) : undefined}
               onNotify={notify}
               fileInputRef={fileInputRef}
               mediaInputRef={mediaInputRef}
@@ -2078,14 +2085,16 @@ export function App() {
         onScanned={handleQrScanned}
       />
 
-      {/* Camera Timestamp Modal (Live Camera + Photo Stamp Studio) */}
-      <TimestampCameraDialog
-        open={timestampCameraOpen}
-        targetName={activeTargetName}
-        onClose={() => setTimestampCameraOpen(false)}
-        onSendFile={(file) => handleUploadFiles([file])}
-        onNotify={notify}
-      />
+      {/* Camera Timestamp Modal (APK Only) */}
+      {isNative && (
+        <TimestampCameraDialog
+          open={timestampCameraOpen}
+          targetName={activeTargetName}
+          onClose={() => setTimestampCameraOpen(false)}
+          onSendFile={(file) => handleUploadFiles([file])}
+          onNotify={notify}
+        />
+      )}
 
       {/* Toast Live Region */}
       <div className="toast-region" role="region" aria-label="Notifikasi" aria-live="polite">

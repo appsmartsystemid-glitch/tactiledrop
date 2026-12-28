@@ -84,7 +84,7 @@ export function RadarPanel({
           {isNativeApp && (
             <button
               type="button"
-              className={`btn btn-sm ${nativeRunning ? 'btn-subtle' : 'btn-primary'}`}
+              className={`btn btn-sm ${nativeRunning ? 'btn-primary' : 'btn-subtle'}`}
               onClick={onToggleNativeHost}
               aria-pressed={nativeRunning}
             >

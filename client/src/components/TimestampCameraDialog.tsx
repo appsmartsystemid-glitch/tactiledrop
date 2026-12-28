@@ -33,15 +33,22 @@ import {
   type CoordinateFormat
 } from '../lib/geoMap';
 import {
-  downloadNativeFile,
+  deleteNativeTimestampPhoto,
   getDeviceCoordinates,
   isCapacitorNative,
+  listNativeTimestampPhotos,
+  readNativeTimestampPhotoAsFile,
+  readNativeTimestampPhotoDraft,
+  saveNativeTimestampPhoto,
   shareFileToNativeWhatsApp,
-  startNativeHost
+  watchNativeOrientation,
+  type RelativeRotationCW,
+  type TimestampPhotoGalleryItem
 } from '../lib/nativeBridge';
 import {
   ASPECT_RATIOS,
   buildTimestampFilename,
+  computeOrientedDimensions,
   computeTargetDimensions,
   createDefaultTimestampConfig,
   drawCoverCroppedSource,
@@ -121,6 +128,60 @@ function getIdealCameraConstraint(preset: ResolutionPresetId): { width: number; 
   }
 }
 
+function makeThumbDataUrl(sourceCanvas: HTMLCanvasElement, maxEdge = 220): string {
+  const sw = Math.max(1, sourceCanvas.width);
+  const sh = Math.max(1, sourceCanvas.height);
+  const scale = Math.min(1, maxEdge / Math.max(sw, sh));
+  const tw = Math.max(32, Math.round(sw * scale));
+  const th = Math.max(32, Math.round(sh * scale));
+  const thumbCanvas = document.createElement('canvas');
+  thumbCanvas.width = tw;
+  thumbCanvas.height = th;
+  const ctx = thumbCanvas.getContext('2d');
+  if (!ctx) return '';
+  ctx.drawImage(sourceCanvas, 0, 0, tw, th);
+  try {
+    return thumbCanvas.toDataURL('image/jpeg', 0.78);
+  } catch {
+    return '';
+  }
+}
+
+function drawOrientedVideoFrame(
+  targetCanvas: HTMLCanvasElement,
+  video: HTMLVideoElement,
+  rotationCW: RelativeRotationCW,
+  mirrorHorizontal: boolean
+): { width: number; height: number } {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const oriented = computeOrientedDimensions(vw, vh, rotationCW);
+  if (targetCanvas.width !== oriented.width || targetCanvas.height !== oriented.height) {
+    targetCanvas.width = oriented.width;
+    targetCanvas.height = oriented.height;
+  }
+  const ctx = targetCanvas.getContext('2d');
+  if (ctx) {
+    ctx.save();
+    ctx.clearRect(0, 0, oriented.width, oriented.height);
+    ctx.translate(oriented.width / 2, oriented.height / 2);
+    if (mirrorHorizontal) {
+      ctx.scale(-1, 1);
+    }
+    if (rotationCW !== 0) {
+      ctx.rotate((-rotationCW * Math.PI) / 180);
+    }
+    ctx.drawImage(video, -vw / 2, -vh / 2, vw, vh);
+    ctx.restore();
+  }
+  return oriented;
+}
+
+function isCompactLandscapeViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.innerWidth > window.innerHeight && window.innerHeight <= 620;
+}
+
 export function TimestampCameraDialog({
   open,
   targetName,
@@ -131,16 +192,24 @@ export function TimestampCameraDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const orientedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
   const [config, setConfig] = useState<TimestampConfig>(() => loadTimestampConfig());
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<StudioTab>('location');
+  const [gallerySheetOpen, setGallerySheetOpen] = useState(false);
+  const [savedGallery, setSavedGallery] = useState<TimestampPhotoGalleryItem[]>([]);
+  const [galleryBusyId, setGalleryBusyId] = useState<string | null>(null);
   const [showGrid, setShowGrid] = useState(false);
-  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
-  const [mirrorCamera, setMirrorCamera] = useState(false);
+  const [activeTab, setActiveTab] = useState<StudioTab>('location');
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('user');
+  const [mirrorCamera, setMirrorCamera] = useState(true);
+  const [relativeRotationCW, setRelativeRotationCW] = useState<RelativeRotationCW>(0);
+  const [viewportLandscapeCompact, setViewportLandscapeCompact] = useState<boolean>(() =>
+    isCompactLandscapeViewport()
+  );
   const [cameraState, setCameraState] = useState<'idle' | 'starting' | 'live' | 'fallback'>('idle');
   const [cameraMessage, setCameraMessage] = useState('');
   const [cameraRetryTick, setCameraRetryTick] = useState(0);
@@ -150,6 +219,7 @@ export function TimestampCameraDialog({
   });
   const [capturedSource, setCapturedSource] = useState<CapturedSource | null>(null);
   const [busyExport, setBusyExport] = useState(false);
+  const savingLockRef = useRef(false);
   const [locatingStatus, setLocatingStatus] = useState<'idle' | 'gps' | 'address'>('idle');
   const [locationError, setLocationError] = useState('');
   const [miniMapCanvas, setMiniMapCanvas] = useState<HTMLCanvasElement | null>(null);
@@ -165,11 +235,17 @@ export function TimestampCameraDialog({
   configRef.current = config;
   const mirrorRef = useRef(mirrorCamera);
   mirrorRef.current = mirrorCamera;
+  const rotationRef = useRef<RelativeRotationCW>(relativeRotationCW);
+  rotationRef.current = relativeRotationCW;
   const miniMapRef = useRef<HTMLCanvasElement | null>(miniMapCanvas);
   miniMapRef.current = miniMapCanvas;
   const autoLocatedSessionRef = useRef(false);
+  const liveConfigBackupRef = useRef<TimestampConfig | null>(null);
+  const editingGalleryUriRef = useRef<string | null>(null);
 
   const isNative = useMemo(() => isCapacitorNative(), []);
+  const isVirtualLandscape = relativeRotationCW === 90 || relativeRotationCW === 270;
+  const isLandscapeLayout = viewportLandscapeCompact || isVirtualLandscape;
 
   useEffect(() => {
     saveTimestampConfig(config);
@@ -188,12 +264,24 @@ export function TimestampCameraDialog({
     }
   }, []);
 
+  const restoreLiveConfigIfEditing = useCallback(() => {
+    editingGalleryUriRef.current = null;
+    const backup = liveConfigBackupRef.current;
+    if (backup) {
+      liveConfigBackupRef.current = null;
+      setConfig(backup);
+      setLatDraft(backup.latitude !== null ? String(backup.latitude) : '');
+      setLonDraft(backup.longitude !== null ? String(backup.longitude) : '');
+    }
+  }, []);
+
   const clearCapturedSource = useCallback(() => {
     setCapturedSource((prev) => {
       prev?.cleanup?.();
       return null;
     });
-  }, []);
+    restoreLiveConfigIfEditing();
+  }, [restoreLiveConfigIfEditing]);
 
   const refreshAddressFromCoords = useCallback(
     async (lat: number, lon: number, silent = false) => {
@@ -263,18 +351,65 @@ export function TimestampCameraDialog({
     }
   }, [open]);
 
-  // Auto-detect GPS & map address on open when enabled
+  // Reset to front camera on open and clean up on close
   useEffect(() => {
     if (!open) {
       autoLocatedSessionRef.current = false;
       setDrawerOpen(false);
+      setGallerySheetOpen(false);
+      setRelativeRotationCW(0);
+      orientedCanvasRef.current = null;
+      restoreLiveConfigIfEditing();
       return;
+    }
+    setFacingMode('user');
+    setMirrorCamera(true);
+  }, [open, restoreLiveConfigIfEditing]);
+
+  // Run GPS lookup and gallery listing AFTER camera stream is ready so camera opening is never slowed down
+  useEffect(() => {
+    if (!open || cameraState === 'idle' || cameraState === 'starting') return;
+
+    if (isNative) {
+      void listNativeTimestampPhotos().then((items) => {
+        setSavedGallery(items);
+      });
     }
     if (configRef.current.autoFetchLocation && !autoLocatedSessionRef.current) {
       autoLocatedSessionRef.current = true;
       void refreshGpsAndAddress(true);
     }
-  }, [open, refreshGpsAndAddress]);
+  }, [cameraState, isNative, open, refreshGpsAndAddress]);
+
+  // Follow device movement between Portrait and Landscape (both auto-rotate ON and OFF)
+  useEffect(() => {
+    if (!open) return;
+
+    const updateViewportLayout = () => {
+      setViewportLandscapeCompact(isCompactLandscapeViewport());
+    };
+    updateViewportLayout();
+    window.addEventListener('resize', updateViewportLayout);
+    window.addEventListener('orientationchange', updateViewportLayout);
+
+    let stopOrientation: (() => void) | null = null;
+    let active = true;
+    if (isNative) {
+      void watchNativeOrientation((rot) => {
+        if (active) setRelativeRotationCW(rot);
+      }).then((unsub) => {
+        if (active) stopOrientation = unsub;
+        else unsub();
+      });
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener('resize', updateViewportLayout);
+      window.removeEventListener('orientationchange', updateViewportLayout);
+      stopOrientation?.();
+    };
+  }, [isNative, open]);
 
   // Load CORS-safe OpenStreetMap mini-map tile patch whenever coordinates or zoom change
   useEffect(() => {
@@ -448,12 +583,31 @@ export function TimestampCameraDialog({
       if (video && canvas && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
         const vw = video.videoWidth;
         const vh = video.videoHeight;
+        const rot = rotationRef.current;
+        const mirror = mirrorRef.current;
+
+        let drawSource: CanvasImageSource = video;
+        let effW = vw;
+        let effH = vh;
+        let mirrorInCover = mirror;
+
+        if (rot !== 0) {
+          if (!orientedCanvasRef.current) {
+            orientedCanvasRef.current = document.createElement('canvas');
+          }
+          const oriented = drawOrientedVideoFrame(orientedCanvasRef.current, video, rot, mirror);
+          drawSource = orientedCanvasRef.current;
+          effW = oriented.width;
+          effH = oriented.height;
+          mirrorInCover = false;
+        }
+
         setSourceSize((prev) =>
-          prev.width === vw && prev.height === vh ? prev : { width: vw, height: vh }
+          prev.width === effW && prev.height === effH ? prev : { width: effW, height: effH }
         );
 
         const currentCfg = configRef.current;
-        const fullDims = computeTargetDimensions(vw, vh, currentCfg);
+        const fullDims = computeTargetDimensions(effW, effH, currentCfg);
         const previewScale = Math.min(1, 1080 / Math.max(fullDims.width, fullDims.height));
         const pW = Math.max(160, Math.round(fullDims.width * previewScale));
         const pH = Math.max(160, Math.round(fullDims.height * previewScale));
@@ -467,7 +621,7 @@ export function TimestampCameraDialog({
         if (ctx) {
           drawCoverCroppedSource(
             ctx,
-            video,
+            drawSource,
             {
               width: pW,
               height: pH,
@@ -476,7 +630,7 @@ export function TimestampCameraDialog({
               sw: fullDims.sw,
               sh: fullDims.sh
             },
-            mirrorRef.current
+            mirrorInCover
           );
           renderTimestampOverlay(ctx, pW, pH, currentCfg, new Date(), {
             miniMapSource: miniMapRef.current
@@ -563,17 +717,49 @@ export function TimestampCameraDialog({
     if (!video || video.readyState < 2 || video.videoWidth === 0) return;
 
     const rawCanvas = document.createElement('canvas');
-    rawCanvas.width = video.videoWidth;
-    rawCanvas.height = video.videoHeight;
-    const rawCtx = rawCanvas.getContext('2d');
-    if (!rawCtx) return;
+    const oriented = drawOrientedVideoFrame(rawCanvas, video, rotationRef.current, mirrorCamera);
 
-    if (mirrorCamera) {
-      rawCtx.translate(rawCanvas.width, 0);
-      rawCtx.scale(-1, 1);
+    setSourceSize({ width: oriented.width, height: oriented.height });
+    setCapturedSource({
+      drawable: rawCanvas,
+      width: oriented.width,
+      height: oriented.height
+    });
+  }
+
+  async function loadImageFileIntoPreview(file: File) {
+    if (typeof createImageBitmap === 'function') {
+      let bitmap: ImageBitmap;
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch {
+        bitmap = await createImageBitmap(file);
+      }
+      clearCapturedSource();
+      setSourceSize({ width: bitmap.width, height: bitmap.height });
+      setCapturedSource({
+        drawable: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => bitmap.close()
+      });
+      return;
     }
-    rawCtx.drawImage(video, 0, 0, rawCanvas.width, rawCanvas.height);
 
+    const url = URL.createObjectURL(file);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Gagal memuat gambar.'));
+      el.src = url;
+    });
+    const rawCanvas = document.createElement('canvas');
+    rawCanvas.width = img.naturalWidth;
+    rawCanvas.height = img.naturalHeight;
+    const rawCtx = rawCanvas.getContext('2d');
+    rawCtx?.drawImage(img, 0, 0);
+    URL.revokeObjectURL(url);
+    clearCapturedSource();
     setSourceSize({ width: rawCanvas.width, height: rawCanvas.height });
     setCapturedSource({
       drawable: rawCanvas,
@@ -588,53 +774,29 @@ export function TimestampCameraDialog({
     if (!file) return;
 
     try {
-      if (typeof createImageBitmap === 'function') {
-        let bitmap: ImageBitmap;
-        try {
-          bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-        } catch {
-          bitmap = await createImageBitmap(file);
-        }
-        clearCapturedSource();
-        setSourceSize({ width: bitmap.width, height: bitmap.height });
-        setCapturedSource({
-          drawable: bitmap,
-          width: bitmap.width,
-          height: bitmap.height,
-          cleanup: () => bitmap.close()
-        });
-      } else {
-        const url = URL.createObjectURL(file);
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const el = new Image();
-          el.onload = () => resolve(el);
-          el.onerror = () => reject(new Error('Gagal memuat gambar.'));
-          el.src = url;
-        });
-        const rawCanvas = document.createElement('canvas');
-        rawCanvas.width = img.naturalWidth;
-        rawCanvas.height = img.naturalHeight;
-        const rawCtx = rawCanvas.getContext('2d');
-        rawCtx?.drawImage(img, 0, 0);
-        URL.revokeObjectURL(url);
-        clearCapturedSource();
-        setSourceSize({ width: rawCanvas.width, height: rawCanvas.height });
-        setCapturedSource({
-          drawable: rawCanvas,
-          width: rawCanvas.width,
-          height: rawCanvas.height
-        });
-      }
+      await loadImageFileIntoPreview(file);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal membuka foto.');
     }
   }
 
-  async function renderExportCanvas(): Promise<{ canvas: HTMLCanvasElement; exportDate: Date }> {
+  async function renderExportCanvas(): Promise<{
+    canvas: HTMLCanvasElement;
+    rawCanvas: HTMLCanvasElement;
+    exportDate: Date;
+  }> {
     if (!capturedSource) {
       throw new Error('Belum ada foto yang diambil.');
     }
     const dims = computeTargetDimensions(capturedSource.width, capturedSource.height, config);
+    const rawCanvas = document.createElement('canvas');
+    rawCanvas.width = dims.width;
+    rawCanvas.height = dims.height;
+    const rawCtx = rawCanvas.getContext('2d');
+    if (!rawCtx) throw new Error('Canvas tidak tersedia.');
+
+    drawCoverCroppedSource(rawCtx, capturedSource.drawable, dims, false);
+
     const outCanvas = document.createElement('canvas');
     outCanvas.width = dims.width;
     outCanvas.height = dims.height;
@@ -656,12 +818,12 @@ export function TimestampCameraDialog({
       if (mapSource) setMiniMapCanvas(mapSource);
     }
 
-    drawCoverCroppedSource(outCtx, capturedSource.drawable, dims, false);
+    outCtx.drawImage(rawCanvas, 0, 0);
     const exportDate = new Date();
     renderTimestampOverlay(outCtx, dims.width, dims.height, config, exportDate, {
       miniMapSource: mapSource
     });
-    return { canvas: outCanvas, exportDate };
+    return { canvas: outCanvas, rawCanvas, exportDate };
   }
 
   function canvasToBlob(
@@ -686,24 +848,6 @@ export function TimestampCameraDialog({
     const blob = await canvasToBlob(canvas, config.outputFormat, config.outputQuality);
     const filename = buildTimestampFilename(exportDate, config.outputFormat);
     return new File([blob], filename, { type: config.outputFormat });
-  }
-
-  async function stageOnNativeHost(file: File): Promise<{ localPort: number; dlPath: string }> {
-    const status = await startNativeHost('HayyanDrop');
-    const localPort = status?.port || 4747;
-    const form = new FormData();
-    form.append('file', file, file.name);
-    const saveRes = await fetch(
-      `http://127.0.0.1:${localPort}/api/upload?senderName=${encodeURIComponent('Kamera Timestamp')}`,
-      { method: 'POST', body: form }
-    );
-    if (!saveRes.ok) throw new Error('Gagal menyiapkan file di penyimpanan HP.');
-    const payload = (await saveRes.json()) as {
-      uploaded?: Array<{ downloadUrl?: string }>;
-    };
-    const dlPath = payload.uploaded?.[0]?.downloadUrl;
-    if (!dlPath) throw new Error('Tautan file lokal HP tidak tersedia.');
-    return { localPort, dlPath };
   }
 
   function triggerBrowserDownload(file: File) {
@@ -734,22 +878,223 @@ export function TimestampCameraDialog({
     }
   }
 
+  async function handleOpenGalleryItem(item: TimestampPhotoGalleryItem) {
+    if (galleryBusyId) return;
+    setGalleryBusyId(item.id);
+    try {
+      const draft = await readNativeTimestampPhotoDraft(item.uri);
+      if (!liveConfigBackupRef.current) {
+        liveConfigBackupRef.current = { ...configRef.current };
+      }
+      editingGalleryUriRef.current = item.uri;
+
+      if (draft.hasEditableDraft && draft.metaJson) {
+        try {
+          const parsed = JSON.parse(draft.metaJson) as {
+            config?: Partial<TimestampConfig>;
+            manualDate?: string;
+            manualTime?: string;
+          };
+          if (parsed?.config) {
+            const merged: TimestampConfig = {
+              ...configRef.current,
+              ...parsed.config,
+              clockMode: 'manual',
+              manualDate:
+                parsed.manualDate ||
+                parsed.config.manualDate ||
+                toLocalDateInputValue(new Date()),
+              manualTime:
+                parsed.manualTime ||
+                parsed.config.manualTime ||
+                toLocalTimeInputValue(new Date())
+            };
+            setConfig(merged);
+            setLatDraft(merged.latitude !== null ? String(merged.latitude) : '');
+            setLonDraft(merged.longitude !== null ? String(merged.longitude) : '');
+          }
+        } catch {
+          // Keep current config if draft metadata fails to parse
+        }
+      }
+
+      if (typeof createImageBitmap === 'function') {
+        let bitmap: ImageBitmap;
+        try {
+          bitmap = await createImageBitmap(draft.file, { imageOrientation: 'from-image' });
+        } catch {
+          bitmap = await createImageBitmap(draft.file);
+        }
+        setCapturedSource((prev) => {
+          prev?.cleanup?.();
+          return {
+            drawable: bitmap,
+            width: bitmap.width,
+            height: bitmap.height,
+            cleanup: () => bitmap.close()
+          };
+        });
+        setSourceSize({ width: bitmap.width, height: bitmap.height });
+      } else {
+        const url = URL.createObjectURL(draft.file);
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Gagal memuat gambar.'));
+          el.src = url;
+        });
+        const imgCanvas = document.createElement('canvas');
+        imgCanvas.width = img.naturalWidth;
+        imgCanvas.height = img.naturalHeight;
+        imgCanvas.getContext('2d')?.drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        setCapturedSource((prev) => {
+          prev?.cleanup?.();
+          return {
+            drawable: imgCanvas,
+            width: imgCanvas.width,
+            height: imgCanvas.height
+          };
+        });
+        setSourceSize({ width: imgCanvas.width, height: imgCanvas.height });
+      }
+
+      setGallerySheetOpen(false);
+      setActiveTab('content');
+      setDrawerOpen(true);
+      onNotify(
+        draft.hasEditableDraft
+          ? 'Foto siap diedit ulang — ubah teks, lokasi, atau jam tanpa menumpuk.'
+          : 'Foto dimuat dari Galeri.'
+      );
+    } catch (err) {
+      restoreLiveConfigIfEditing();
+      onNotify(err instanceof Error ? err.message : 'Gagal membuka foto dari Galeri.');
+    } finally {
+      setGalleryBusyId(null);
+    }
+  }
+
+  async function handleSendGalleryItem(item: TimestampPhotoGalleryItem) {
+    if (galleryBusyId) return;
+    setGalleryBusyId(item.id);
+    try {
+      const file = await readNativeTimestampPhotoAsFile(item.uri);
+      const ok = await onSendFile(file);
+      if (ok) {
+        setGallerySheetOpen(false);
+        onClose();
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal mengirim foto.');
+    } finally {
+      setGalleryBusyId(null);
+    }
+  }
+
+  async function handleShareGalleryItem(item: TimestampPhotoGalleryItem) {
+    if (galleryBusyId) return;
+    setGalleryBusyId(item.id);
+    try {
+      const file = await readNativeTimestampPhotoAsFile(item.uri);
+      await shareFileToNativeWhatsApp({
+        blob: file,
+        filename: file.name,
+        mimeType: file.type
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal membagikan foto ke WhatsApp.');
+    } finally {
+      setGalleryBusyId(null);
+    }
+  }
+
+  async function handleDeleteGalleryItem(item: TimestampPhotoGalleryItem) {
+    if (galleryBusyId) return;
+    setGalleryBusyId(item.id);
+    try {
+      const ok = await deleteNativeTimestampPhoto(item.uri);
+      if (ok) {
+        setSavedGallery((prev) => prev.filter((x) => x.uri !== item.uri));
+        onNotify('Foto dihapus dari Galeri.');
+      } else {
+        onNotify('Tidak dapat menghapus foto.');
+      }
+    } finally {
+      setGalleryBusyId(null);
+    }
+  }
+
   async function handleSaveLocal() {
-    if (!capturedSource || busyExport) return;
+    if (!capturedSource || busyExport || savingLockRef.current) return;
+    savingLockRef.current = true;
     setBusyExport(true);
     try {
-      const file = await renderExportFile();
+      const { canvas, rawCanvas, exportDate } = await renderExportCanvas();
+      const blob = await canvasToBlob(canvas, config.outputFormat, config.outputQuality);
+      const filename = buildTimestampFilename(exportDate, config.outputFormat);
+      const thumbDataUrl = makeThumbDataUrl(canvas);
+
       if (isNative) {
-        const { localPort, dlPath } = await stageOnNativeHost(file);
-        const res = await downloadNativeFile(`http://127.0.0.1:${localPort}${dlPath}`, file.name);
-        onNotify(`${res.filename} tersimpan di ${res.location}`);
+        const rawBlob = await canvasToBlob(rawCanvas, 'image/jpeg', 0.92);
+        const effectiveStampDate =
+          config.clockMode === 'manual' ? undefined : exportDate;
+        const snapshotConfig: TimestampConfig = {
+          ...config,
+          clockMode: 'manual',
+          manualDate:
+            config.clockMode === 'manual'
+              ? config.manualDate
+              : toLocalDateInputValue(effectiveStampDate!),
+          manualTime:
+            config.clockMode === 'manual'
+              ? config.manualTime
+              : toLocalTimeInputValue(effectiveStampDate!)
+        };
+        const metaJson = JSON.stringify({
+          config: snapshotConfig,
+          manualDate: snapshotConfig.manualDate,
+          manualTime: snapshotConfig.manualTime
+        });
+        const replacingUri = editingGalleryUriRef.current;
+
+        const res = await saveNativeTimestampPhoto({
+          blob,
+          rawBlob,
+          metaJson,
+          replaceUri: replacingUri ?? undefined,
+          filename,
+          mimeType: config.outputFormat
+        });
+        const newEntry: TimestampPhotoGalleryItem = {
+          id: res.uri || `${Date.now()}`,
+          uri: res.uri,
+          filename: res.filename,
+          mimeType: res.mimeType || config.outputFormat,
+          dateAdded: exportDate.getTime(),
+          thumbDataUrl,
+          hasEditableDraft: Boolean(res.hasEditableDraft)
+        };
+        setSavedGallery((prev) => [
+          newEntry,
+          ...prev.filter((item) => item.uri !== newEntry.uri && item.uri !== replacingUri)
+        ]);
+        clearCapturedSource();
+        onNotify(
+          replacingUri
+            ? `Perubahan disimpan: ${res.filename}`
+            : `${res.filename} tersimpan di Galeri (${res.location})`
+        );
       } else {
+        const file = new File([blob], filename, { type: config.outputFormat });
         triggerBrowserDownload(file);
+        clearCapturedSource();
         onNotify(`Foto tersimpan: ${file.name}`);
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal menyimpan foto timestamp.');
     } finally {
+      savingLockRef.current = false;
       setBusyExport(false);
     }
   }
@@ -764,9 +1109,8 @@ export function TimestampCameraDialog({
       const file = new File([blob], filename, { type: config.outputFormat });
 
       if (isNative) {
-        const { localPort, dlPath } = await stageOnNativeHost(file);
         await shareFileToNativeWhatsApp({
-          url: `http://127.0.0.1:${localPort}${dlPath}`,
+          blob,
           filename: file.name,
           mimeType: file.type
         });
@@ -888,7 +1232,13 @@ export function TimestampCameraDialog({
         Kamera Timestamp Profesional
       </h1>
 
-      <div className={`ts-fullscreen-shell ${drawerOpen ? 'drawer-open' : ''}`}>
+      <div
+        className={`ts-fullscreen-shell ${drawerOpen ? 'drawer-open' : ''} ${
+          isLandscapeLayout ? 'ts-landscape-compact' : ''
+        } ${relativeRotationCW !== 0 ? `ts-virtual-rot-${relativeRotationCW}` : ''} ${
+          capturedSource ? 'ts-mode-captured' : 'ts-mode-live'
+        }`}
+      >
         {/* Main Full-Bleed Camera & Preview Stage */}
         <div className="ts-stage-full">
           <video ref={videoRef} className="visually-hidden" playsInline muted />
@@ -1037,7 +1387,7 @@ export function TimestampCameraDialog({
             ref={nativeCameraInputRef}
             type="file"
             accept="image/*"
-            capture="environment"
+            capture={facingMode === 'user' ? 'user' : 'environment'}
             className="visually-hidden"
             onChange={handlePickedImageFile}
             aria-label="Ambil foto dengan kamera HP"
@@ -1052,7 +1402,7 @@ export function TimestampCameraDialog({
           />
 
           {/* Bottom Floating Shutter / Action HUD */}
-          <div className="ts-hud-bottom">
+          <div className={`ts-hud-bottom ${capturedSource ? 'ts-captured-bar' : 'ts-rail-right'}`}>
             {capturedSource ? (
               <div className="ts-captured-actions">
                 <button
@@ -1106,11 +1456,32 @@ export function TimestampCameraDialog({
                 <div className="ts-hud-side">
                   <button
                     type="button"
-                    className="ts-hud-pill"
-                    onClick={() => galleryInputRef.current?.click()}
+                    className={`ts-hud-pill ts-gallery-btn ${savedGallery.length > 0 ? 'has-thumb' : ''}`}
+                    onClick={() => {
+                      if (savedGallery.length > 0) {
+                        setGallerySheetOpen(true);
+                      } else {
+                        galleryInputRef.current?.click();
+                      }
+                    }}
+                    aria-label={
+                      savedGallery.length > 0
+                        ? `Buka galeri timestamp (${savedGallery.length} foto)`
+                        : 'Pilih foto dari galeri'
+                    }
                   >
-                    <ImagePlus size={15} aria-hidden="true" />
-                    <span>Galeri</span>
+                    {savedGallery[0]?.thumbDataUrl ? (
+                      <img
+                        src={savedGallery[0].thumbDataUrl}
+                        alt=""
+                        className="ts-gallery-thumb"
+                      />
+                    ) : (
+                      <ImagePlus size={15} aria-hidden="true" />
+                    )}
+                    <span>
+                      {savedGallery.length > 0 ? `Galeri (${savedGallery.length})` : 'Galeri'}
+                    </span>
                   </button>
                   {cameraState !== 'live' && (
                     <button
@@ -1159,6 +1530,101 @@ export function TimestampCameraDialog({
               </div>
             )}
           </div>
+
+          {gallerySheetOpen && (
+            <div className="ts-gallery-sheet" role="dialog" aria-label="Galeri Kamera Timestamp">
+              <div className="ts-gallery-sheet-head">
+                <div>
+                  <div className="ts-drawer-title">Galeri Kamera Timestamp</div>
+                  <span className="panel-kicker">
+                    Tersimpan di Pictures/HayyanDrop ({savedGallery.length} foto)
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-subtle"
+                    onClick={() => {
+                      setGallerySheetOpen(false);
+                      galleryInputRef.current?.click();
+                    }}
+                  >
+                    <ImagePlus size={14} aria-hidden="true" />
+                    Galeri HP
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-icon"
+                    onClick={() => setGallerySheetOpen(false)}
+                    aria-label="Tutup galeri timestamp"
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="ts-gallery-grid">
+                {savedGallery.map((item) => {
+                  const busyItem = galleryBusyId === item.id;
+                  return (
+                    <div key={item.uri} className="ts-gallery-card">
+                      <button
+                        type="button"
+                        className="ts-gallery-preview-btn"
+                        disabled={Boolean(galleryBusyId)}
+                        onClick={() => void handleOpenGalleryItem(item)}
+                        title="Buka foto"
+                      >
+                        <img
+                          src={item.thumbDataUrl}
+                          alt={item.filename}
+                          className="ts-gallery-card-img"
+                        />
+                      </button>
+                      <div className="ts-gallery-card-foot">
+                        <span className="ts-gallery-name mono" title={item.filename}>
+                          {item.filename}
+                        </span>
+                        <div className="ts-gallery-card-actions">
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-sm"
+                            disabled={Boolean(galleryBusyId)}
+                            onClick={() => void handleSendGalleryItem(item)}
+                            title={`Kirim ke ${targetName}`}
+                            aria-label={`Kirim ${item.filename}`}
+                          >
+                            <Send size={13} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-sm"
+                            disabled={Boolean(galleryBusyId)}
+                            onClick={() => void handleShareGalleryItem(item)}
+                            title="Share WhatsApp"
+                            aria-label={`Bagikan ${item.filename} ke WhatsApp`}
+                          >
+                            <Share2 size={13} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-sm"
+                            disabled={Boolean(galleryBusyId)}
+                            onClick={() => void handleDeleteGalleryItem(item)}
+                            title="Hapus foto"
+                            aria-label={`Hapus ${item.filename}`}
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                        {busyItem && <span className="panel-kicker">Memproses...</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Collapsible Studio Customizer Drawer */}
@@ -1289,7 +1755,6 @@ export function TimestampCameraDialog({
                     {hasValidCoords && (
                       <div className="ts-coord-preview mono">
                         {formatCoordinates(config.latitude!, config.longitude!, config.coordFormat)}
-                        {config.accuracyMeters ? ` • Akurasi ±${config.accuracyMeters}m` : ''}
                       </div>
                     )}
                   </div>
@@ -1493,46 +1958,18 @@ export function TimestampCameraDialog({
                             onChange={(e) => updateConfig('manualTime', e.target.value)}
                           />
                         </div>
-                        <div className="ts-field" style={{ gridColumn: '1 / -1' }}>
-                          <div className="ts-row-between">
-                            <label htmlFor="ts-custom-day">Edit Nama Hari (opsional)</label>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-subtle"
-                              onClick={handleSyncManualToNow}
-                            >
-                              Pakai Jam Sekarang
-                            </button>
-                          </div>
-                          <input
-                            id="ts-custom-day"
-                            type="text"
-                            className="ts-input"
-                            placeholder="Kosongkan untuk otomatis dari tanggal"
-                            value={config.customDayText}
-                            onChange={(e) =>
-                              updateConfig('customDayText', sanitizeStampText(e.target.value, 40))
-                            }
-                            maxLength={40}
-                          />
+                        <div className="ts-row-between" style={{ gridColumn: '1 / -1' }}>
+                          <span className="panel-kicker">
+                            Hari otomatis mengikuti tanggal ({previewParts.dayText || 'nonaktif'}).
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-subtle"
+                            onClick={handleSyncManualToNow}
+                          >
+                            Pakai Jam Sekarang
+                          </button>
                         </div>
-                      </div>
-                    )}
-
-                    {config.clockMode === 'live' && (
-                      <div className="ts-field">
-                        <label htmlFor="ts-custom-day-live">Ganti Nama Hari (opsional)</label>
-                        <input
-                          id="ts-custom-day-live"
-                          type="text"
-                          className="ts-input"
-                          placeholder="Kosongkan untuk otomatis hari ini"
-                          value={config.customDayText}
-                          onChange={(e) =>
-                            updateConfig('customDayText', sanitizeStampText(e.target.value, 40))
-                          }
-                          maxLength={40}
-                        />
                       </div>
                     )}
 

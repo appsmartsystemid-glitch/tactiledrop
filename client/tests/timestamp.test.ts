@@ -7,6 +7,7 @@ import {
 } from '../src/lib/geoMap.ts';
 import {
   buildTimestampFilename,
+  computeOrientedDimensions,
   computeTargetDimensions,
   createDefaultTimestampConfig,
   formatTimestampParts,
@@ -79,22 +80,32 @@ test('formatTimestampParts formats manual date, time, location, coordinates, and
   assert.equal(parts.dateTimeLine, 'Minggu, 27 Desember 2026 • 09:05:07');
   assert.equal(parts.locationTitle, 'Jl. M.H. Thamrin No. 1');
   assert.equal(parts.locationAddress, 'Menteng, Jakarta Pusat, DKI Jakarta');
-  assert.equal(parts.coordLine, '-6.208763°, 106.845599° (±12m)');
+  assert.equal(parts.coordLine, '-6.208763°, 106.845599°');
   assert.deepEqual(parts.customTextLines, ['Lokasi Proyek A', 'Petugas: Budi']);
 
+  // Weekday always follows the edited date automatically (customDayText is ignored)
   cfg.customDayText = 'Hari Libur';
+  cfg.manualDate = '2026-12-28';
   cfg.dateFormat = 'numeric-dmy';
   cfg.timeFormat = '12h-sec';
   cfg.manualTime = '21:30:00';
   cfg.coordFormat = 'dms';
   cfg.showAddress = false;
-  const customDayParts = formatTimestampParts(cfg);
-  assert.equal(customDayParts.dayText, 'Hari Libur');
-  assert.equal(customDayParts.dateText, '27/12/2026');
-  assert.equal(customDayParts.timeText, '09:30:00 PM');
-  assert.equal(customDayParts.locationTitle, '');
-  assert.equal(customDayParts.locationAddress, '');
-  assert.match(customDayParts.coordLine, /6°12'31\.5"S\s+106°50'44\.2"E/);
+  const editedDateParts = formatTimestampParts(cfg);
+  assert.equal(editedDateParts.dayText, 'Senin');
+  assert.equal(editedDateParts.dateText, '28/12/2026');
+  assert.equal(editedDateParts.timeText, '09:30:00 PM');
+  assert.equal(editedDateParts.locationTitle, '');
+  assert.equal(editedDateParts.locationAddress, '');
+  assert.match(editedDateParts.coordLine, /6°12'31\.5"S\s+106°50'44\.2"E/);
+  assert.doesNotMatch(editedDateParts.coordLine, /±12m/);
+});
+
+test('computeOrientedDimensions swaps width and height for 90 and 270 degree rotations', () => {
+  assert.deepEqual(computeOrientedDimensions(1080, 1920, 0), { width: 1080, height: 1920 });
+  assert.deepEqual(computeOrientedDimensions(1080, 1920, 90), { width: 1920, height: 1080 });
+  assert.deepEqual(computeOrientedDimensions(1080, 1920, 180), { width: 1080, height: 1920 });
+  assert.deepEqual(computeOrientedDimensions(1080, 1920, 270), { width: 1920, height: 1080 });
 });
 
 test('geoMap utilities format coordinates, Web Mercator tiles, and Nominatim addresses accurately', () => {

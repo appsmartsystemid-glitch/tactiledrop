@@ -38,6 +38,24 @@ export interface NativeLocationResult {
   altitude?: number;
 }
 
+export interface TimestampPhotoGalleryItem {
+  id: string;
+  uri: string;
+  filename: string;
+  mimeType: string;
+  dateAdded: number;
+  thumbDataUrl: string;
+  hasEditableDraft?: boolean;
+}
+
+export type RelativeRotationCW = 0 | 90 | 180 | 270;
+
+export interface DeviceOrientationEventData {
+  relativeRotationCW: RelativeRotationCW;
+  physicalRotationCW: number;
+  screenRotationCW: number;
+}
+
 export interface TactileLocalTransferPlugin {
   startLocalServer(options: { port?: number; deviceName?: string }): Promise<NativeServerStatus>;
   stopLocalServer(): Promise<{ stopped: boolean }>;
@@ -48,12 +66,47 @@ export interface TactileLocalTransferPlugin {
     url: string;
     filename?: string;
   }): Promise<{ saved: boolean; filename: string; location: string }>;
+  downloadBase64File(options: {
+    dataBase64: string;
+    filename: string;
+    mimeType?: string;
+  }): Promise<{ saved: boolean; filename: string; location: string }>;
+  saveTimestampPhoto(options: {
+    dataBase64: string;
+    rawDataBase64?: string;
+    metaJson?: string;
+    replaceUri?: string;
+    filename: string;
+    mimeType?: string;
+  }): Promise<{
+    saved: boolean;
+    filename: string;
+    location: string;
+    uri: string;
+    mimeType: string;
+    hasEditableDraft?: boolean;
+  }>;
+  listTimestampPhotos(): Promise<{ items: TimestampPhotoGalleryItem[] }>;
+  readTimestampPhoto(options: {
+    uri: string;
+  }): Promise<{
+    dataBase64: string;
+    mimeType: string;
+    filename: string;
+    hasEditableDraft?: boolean;
+    rawDataBase64?: string;
+    metaJson?: string;
+  }>;
+  deleteTimestampPhoto(options: { uri: string }): Promise<{ deleted: boolean }>;
+  startOrientationWatch(): Promise<DeviceOrientationEventData>;
+  stopOrientationWatch(): Promise<{ stopped: boolean }>;
   consumePendingOnlineRoom(): Promise<{ roomCode: string | null }>;
   consumePendingShare(): Promise<IncomingSharePayload>;
   discardSharedFiles(options: { paths: string[] }): Promise<{ cleared: boolean }>;
   shareToExternal(options: {
     text?: string;
     url?: string;
+    dataBase64?: string;
     filename?: string;
     mimeType?: string;
     targetWhatsApp?: boolean;
@@ -65,6 +118,10 @@ export interface TactileLocalTransferPlugin {
   addListener(
     eventName: 'incomingShare',
     listenerFunc: (data: IncomingSharePayload) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'deviceOrientation',
+    listenerFunc: (data: DeviceOrientationEventData) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -116,6 +173,143 @@ export async function downloadNativeFile(
   filename?: string
 ): Promise<{ saved: boolean; filename: string; location: string }> {
   return TactileLocalTransfer.downloadFile({ url, filename });
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Gagal mengonversi file gambar.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export function base64ToFile(base64: string, filename: string, mimeType: string): File {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new File([bytes], filename, { type: mimeType || 'image/jpeg' });
+}
+
+export async function downloadNativeBlobFile(
+  blob: Blob,
+  filename: string,
+  mimeType?: string
+): Promise<{ saved: boolean; filename: string; location: string }> {
+  const dataBase64 = await blobToBase64(blob);
+  return TactileLocalTransfer.downloadBase64File({
+    dataBase64,
+    filename,
+    mimeType: mimeType || blob.type || 'application/octet-stream'
+  });
+}
+
+export async function saveNativeTimestampPhoto(options: {
+  blob: Blob;
+  filename: string;
+  mimeType?: string;
+  rawBlob?: Blob;
+  metaJson?: string;
+  replaceUri?: string;
+}): Promise<{
+  saved: boolean;
+  filename: string;
+  location: string;
+  uri: string;
+  mimeType: string;
+  hasEditableDraft?: boolean;
+}> {
+  const dataBase64 = await blobToBase64(options.blob);
+  const rawDataBase64 = options.rawBlob ? await blobToBase64(options.rawBlob) : undefined;
+  return TactileLocalTransfer.saveTimestampPhoto({
+    dataBase64,
+    rawDataBase64,
+    metaJson: options.metaJson,
+    replaceUri: options.replaceUri,
+    filename: options.filename,
+    mimeType: options.mimeType || options.blob.type || 'image/jpeg'
+  });
+}
+
+export async function listNativeTimestampPhotos(): Promise<TimestampPhotoGalleryItem[]> {
+  if (!isCapacitorNative()) return [];
+  try {
+    const res = await TactileLocalTransfer.listTimestampPhotos();
+    return Array.isArray(res?.items) ? res.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function readNativeTimestampPhotoAsFile(uri: string): Promise<File> {
+  const res = await TactileLocalTransfer.readTimestampPhoto({ uri });
+  return base64ToFile(res.dataBase64, res.filename, res.mimeType);
+}
+
+export async function readNativeTimestampPhotoDraft(uri: string): Promise<{
+  file: File;
+  hasEditableDraft: boolean;
+  metaJson?: string;
+}> {
+  const res = await TactileLocalTransfer.readTimestampPhoto({ uri });
+  const hasDraft = Boolean(res.hasEditableDraft && res.rawDataBase64);
+  const b64 = hasDraft && res.rawDataBase64 ? res.rawDataBase64 : res.dataBase64;
+  return {
+    file: base64ToFile(b64, res.filename, res.mimeType),
+    hasEditableDraft: hasDraft,
+    metaJson: res.metaJson
+  };
+}
+
+export async function deleteNativeTimestampPhoto(uri: string): Promise<boolean> {
+  try {
+    const res = await TactileLocalTransfer.deleteTimestampPhoto({ uri });
+    return Boolean(res?.deleted);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeRotationCW(val: unknown): RelativeRotationCW {
+  const n = Number(val);
+  if (n === 90 || n === 180 || n === 270) return n;
+  return 0;
+}
+
+export async function watchNativeOrientation(
+  onChange: (rot: RelativeRotationCW) => void
+): Promise<() => void> {
+  if (!isCapacitorNative()) return () => {};
+  let active = true;
+  let handle: PluginListenerHandle | null = null;
+  try {
+    handle = await TactileLocalTransfer.addListener('deviceOrientation', (data) => {
+      if (active) {
+        onChange(normalizeRotationCW(data?.relativeRotationCW));
+      }
+    });
+    const initial = await TactileLocalTransfer.startOrientationWatch();
+    if (active) {
+      onChange(normalizeRotationCW(initial?.relativeRotationCW));
+    }
+  } catch {
+    // Ignore when orientation watch is unavailable
+  }
+
+  return () => {
+    active = false;
+    if (handle) {
+      void handle.remove();
+      handle = null;
+    }
+    void TactileLocalTransfer.stopOrientationWatch().catch(() => {});
+  };
 }
 
 export async function consumePendingNativeOnlineRoom(): Promise<string | null> {
@@ -241,18 +435,29 @@ export async function getDeviceCoordinates(): Promise<NativeLocationResult> {
           reject(new Error('Gagal mendapatkan titik koordinat GPS.'));
         }
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+      { enableHighAccuracy: true, timeout: 4500, maximumAge: 15000 }
     );
   });
 }
 
 export async function shareFileToNativeWhatsApp(options: {
-  url: string;
+  url?: string;
+  blob?: Blob;
   filename: string;
   mimeType?: string;
 }): Promise<void> {
   if (!isCapacitorNative()) {
     throw new Error('Berbagi file langsung ke WhatsApp hanya tersedia di aplikasi Android.');
+  }
+  if (options.blob) {
+    const dataBase64 = await blobToBase64(options.blob);
+    await TactileLocalTransfer.shareToExternal({
+      dataBase64,
+      filename: options.filename,
+      mimeType: options.mimeType || options.blob.type,
+      targetWhatsApp: true
+    });
+    return;
   }
   await TactileLocalTransfer.shareToExternal({
     url: options.url,

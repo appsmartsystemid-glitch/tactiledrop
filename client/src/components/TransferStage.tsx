@@ -16,10 +16,10 @@ import {
 import type { SharedFileItem, UploadProgressEvent } from '../lib/api';
 import { formatBytes, formatSpeed, formatTime } from '../lib/format';
 import {
+  downloadNativeBlobFile,
   downloadNativeFile,
   isCapacitorNative,
-  shareFileToNativeWhatsApp,
-  startNativeHost
+  shareFileToNativeWhatsApp
 } from '../lib/nativeBridge';
 
 interface TransferStageProps {
@@ -133,37 +133,15 @@ export function TransferStage({
     return `${url}?token=${encodeURIComponent(token)}`;
   }
 
-  async function stageBlobOnNativeHost(blobUrl: string, file: SharedFileItem): Promise<string> {
-    const status = await startNativeHost('HayyanDrop');
-    const localPort = status?.port || 4747;
-    const blob = await fetch(blobUrl).then((r) => r.blob());
-    const form = new FormData();
-    form.append('file', blob, file.name);
-    const saveRes = await fetch(
-      `http://127.0.0.1:${localPort}/api/upload?senderName=${encodeURIComponent(file.senderName)}`,
-      { method: 'POST', body: form }
-    );
-    if (!saveRes.ok) {
-      throw new Error('Gagal menyimpan file ke penyimpanan HP.');
-    }
-    const payload = (await saveRes.json()) as {
-      uploaded?: Array<{ downloadUrl?: string }>;
-    };
-    const dlPath = payload.uploaded?.[0]?.downloadUrl;
-    if (!dlPath) {
-      throw new Error('Gagal menyiapkan tautan file lokal HP.');
-    }
-    return `http://127.0.0.1:${localPort}${dlPath}`;
-  }
-
   async function handleNativeDownload(file: SharedFileItem) {
     if (downloadingId === file.id) return;
     setDownloadingId(file.id);
     try {
       const href = buildDownloadHref(file);
       if (href.startsWith('blob:')) {
-        await stageBlobOnNativeHost(href, file);
-        onNotify?.(`${file.name} tersimpan di Downloads/HayyanDrop`);
+        const blob = await fetch(href).then((r) => r.blob());
+        const res = await downloadNativeBlobFile(blob, file.name, file.mimeType);
+        onNotify?.(`${res.filename} tersimpan di ${res.location}`);
       } else {
         const res = await downloadNativeFile(href, file.name);
         onNotify?.(`${res.filename} tersimpan di ${res.location}`);
@@ -180,14 +158,20 @@ export function TransferStage({
     setSharingId(file.id);
     try {
       const href = buildDownloadHref(file);
-      const httpUrl = href.startsWith('blob:')
-        ? await stageBlobOnNativeHost(href, file)
-        : href;
-      await shareFileToNativeWhatsApp({
-        url: httpUrl,
-        filename: file.name,
-        mimeType: file.mimeType
-      });
+      if (href.startsWith('blob:')) {
+        const blob = await fetch(href).then((r) => r.blob());
+        await shareFileToNativeWhatsApp({
+          blob,
+          filename: file.name,
+          mimeType: file.mimeType
+        });
+      } else {
+        await shareFileToNativeWhatsApp({
+          url: href,
+          filename: file.name,
+          mimeType: file.mimeType
+        });
+      }
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : 'Gagal membagikan file ke WhatsApp.');
     } finally {

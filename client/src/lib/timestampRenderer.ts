@@ -357,6 +357,19 @@ export function saveTimestampConfig(config: TimestampConfig): void {
   }
 }
 
+export function computeOrientedDimensions(
+  srcWidth: number,
+  srcHeight: number,
+  rotationCW: 0 | 90 | 180 | 270
+): { width: number; height: number } {
+  const safeW = Math.max(1, Math.round(srcWidth));
+  const safeH = Math.max(1, Math.round(srcHeight));
+  if (rotationCW === 90 || rotationCW === 270) {
+    return { width: safeH, height: safeW };
+  }
+  return { width: safeW, height: safeH };
+}
+
 export function computeTargetDimensions(
   srcWidth: number,
   srcHeight: number,
@@ -470,8 +483,7 @@ export function formatTimestampParts(
   const effective = resolveEffectiveDate(config, liveNow);
 
   const autoDay = INDONESIAN_DAYS[effective.getDay()] ?? '';
-  const customDay = sanitizeStampText(config.customDayText, 40).trim();
-  const dayText = config.showDay ? customDay || autoDay : '';
+  const dayText = config.showDay ? autoDay : '';
 
   const d = effective.getDate();
   const m = effective.getMonth();
@@ -524,16 +536,11 @@ export function formatTimestampParts(
   const hasCoords = isValidCoordinatePair(config.latitude, config.longitude);
   let coordLine = '';
   if (config.showCoordinates && hasCoords) {
-    const formatted = formatCoordinates(
+    coordLine = formatCoordinates(
       config.latitude!,
       config.longitude!,
       config.coordFormat
     );
-    const accSuffix =
-      config.accuracyMeters !== null && Number.isFinite(config.accuracyMeters)
-        ? ` (±${Math.round(config.accuracyMeters)}m)`
-        : '';
-    coordLine = `${formatted}${accSuffix}`;
   }
 
   const locationTitle = config.showAddress
