@@ -1505,12 +1505,17 @@ dialog.tactile-dialog.ts-camera-dialog[open] {
 }
 
 .ts-hud-btn:hover,
-.ts-hud-pill:hover {
+.ts-hud-pill:not(.ts-hud-status):hover {
   background: rgb(35 33 29 / 0.88);
   border-color: rgb(255 255 255 / 0.36);
 }
 
-.ts-hud-btn.active {
+.ts-hud-pill.ts-hud-status {
+  cursor: default;
+}
+
+.ts-hud-btn.active,
+.ts-hud-pill.active {
   background: var(--accent-primary);
   border-color: var(--accent-primary);
   color: #faf9f6;
@@ -1759,6 +1764,45 @@ dialog.tactile-dialog.ts-camera-dialog[open] {
   color: var(--pine);
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.ts-auto-loc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ts-auto-loc-label {
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.ts-auto-loc-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-stone);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.ts-auto-loc-box span {
+  color: var(--ink-secondary);
+  font-size: 0.74rem;
+}
+
+.ts-gallery-empty {
+  flex: 1 1 auto;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 24px;
 }
 
 .ts-inline-warn {

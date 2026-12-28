@@ -194,14 +194,17 @@ export function TimestampCameraDialog({
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const orientedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const nativeCameraInputRef = useRef<HTMLInputElement>(null);
-  const galleryInputRef = useRef<HTMLInputElement>(null);
 
-  const [config, setConfig] = useState<TimestampConfig>(() => loadTimestampConfig());
+  const [config, setConfig] = useState<TimestampConfig>(() => ({
+    ...loadTimestampConfig(),
+    clockMode: 'live',
+    autoFetchLocation: true
+  }));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [gallerySheetOpen, setGallerySheetOpen] = useState(false);
   const [savedGallery, setSavedGallery] = useState<TimestampPhotoGalleryItem[]>([]);
   const [galleryBusyId, setGalleryBusyId] = useState<string | null>(null);
+  const [isEditingFromHistory, setIsEditingFromHistory] = useState(false);
   const [showGrid, setShowGrid] = useState(false);
   const [activeTab, setActiveTab] = useState<StudioTab>('location');
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('user');
@@ -223,29 +226,26 @@ export function TimestampCameraDialog({
   const [locatingStatus, setLocatingStatus] = useState<'idle' | 'gps' | 'address'>('idle');
   const [locationError, setLocationError] = useState('');
   const [miniMapCanvas, setMiniMapCanvas] = useState<HTMLCanvasElement | null>(null);
-  const [latDraft, setLatDraft] = useState(() =>
-    config.latitude !== null ? String(config.latitude) : ''
-  );
-  const [lonDraft, setLonDraft] = useState(() =>
-    config.longitude !== null ? String(config.longitude) : ''
-  );
   const [liveTick, setLiveTick] = useState(() => Date.now());
+
+  const isNative = useMemo(() => isCapacitorNative(), []);
+  const effectiveRotationCW: RelativeRotationCW = viewportLandscapeCompact
+    ? 0
+    : relativeRotationCW;
+  const isVirtualLandscape = effectiveRotationCW === 90 || effectiveRotationCW === 270;
+  const isLandscapeLayout = viewportLandscapeCompact || isVirtualLandscape;
 
   const configRef = useRef(config);
   configRef.current = config;
   const mirrorRef = useRef(mirrorCamera);
   mirrorRef.current = mirrorCamera;
-  const rotationRef = useRef<RelativeRotationCW>(relativeRotationCW);
-  rotationRef.current = relativeRotationCW;
+  const rotationRef = useRef<RelativeRotationCW>(effectiveRotationCW);
+  rotationRef.current = effectiveRotationCW;
   const miniMapRef = useRef<HTMLCanvasElement | null>(miniMapCanvas);
   miniMapRef.current = miniMapCanvas;
   const autoLocatedSessionRef = useRef(false);
   const liveConfigBackupRef = useRef<TimestampConfig | null>(null);
   const editingGalleryUriRef = useRef<string | null>(null);
-
-  const isNative = useMemo(() => isCapacitorNative(), []);
-  const isVirtualLandscape = relativeRotationCW === 90 || relativeRotationCW === 270;
-  const isLandscapeLayout = viewportLandscapeCompact || isVirtualLandscape;
 
   useEffect(() => {
     saveTimestampConfig(config);
@@ -266,12 +266,17 @@ export function TimestampCameraDialog({
 
   const restoreLiveConfigIfEditing = useCallback(() => {
     editingGalleryUriRef.current = null;
+    setIsEditingFromHistory(false);
     const backup = liveConfigBackupRef.current;
     if (backup) {
       liveConfigBackupRef.current = null;
-      setConfig(backup);
-      setLatDraft(backup.latitude !== null ? String(backup.latitude) : '');
-      setLonDraft(backup.longitude !== null ? String(backup.longitude) : '');
+      setConfig({ ...backup, clockMode: 'live', autoFetchLocation: true });
+    } else {
+      setConfig((prev) =>
+        prev.clockMode === 'live' && prev.autoFetchLocation
+          ? prev
+          : { ...prev, clockMode: 'live', autoFetchLocation: true }
+      );
     }
   }, []);
 
@@ -319,8 +324,6 @@ export function TimestampCameraDialog({
             ? Math.max(1, Math.round(coords.accuracy))
             : null;
 
-        setLatDraft(String(lat));
-        setLonDraft(String(lon));
         setConfig((prev) => ({
           ...prev,
           latitude: lat,
@@ -351,19 +354,26 @@ export function TimestampCameraDialog({
     }
   }, [open]);
 
-  // Reset to front camera on open and clean up on close
+  // Reset to front camera on close/open and clean up on close
   useEffect(() => {
     if (!open) {
       autoLocatedSessionRef.current = false;
       setDrawerOpen(false);
       setGallerySheetOpen(false);
       setRelativeRotationCW(0);
+      setFacingMode('user');
+      setMirrorCamera(true);
+      setIsEditingFromHistory(false);
       orientedCanvasRef.current = null;
       restoreLiveConfigIfEditing();
       return;
     }
-    setFacingMode('user');
-    setMirrorCamera(true);
+    setIsEditingFromHistory(false);
+    setConfig((prev) =>
+      prev.clockMode === 'live' && prev.autoFetchLocation
+        ? prev
+        : { ...prev, clockMode: 'live', autoFetchLocation: true }
+    );
   }, [open, restoreLiveConfigIfEditing]);
 
   // Run GPS lookup and gallery listing AFTER camera stream is ready so camera opening is never slowed down
@@ -375,7 +385,7 @@ export function TimestampCameraDialog({
         setSavedGallery(items);
       });
     }
-    if (configRef.current.autoFetchLocation && !autoLocatedSessionRef.current) {
+    if (!autoLocatedSessionRef.current && !editingGalleryUriRef.current) {
       autoLocatedSessionRef.current = true;
       void refreshGpsAndAddress(true);
     }
@@ -465,25 +475,46 @@ export function TimestampCameraDialog({
         setCameraState('fallback');
         setCameraMessage(
           window.isSecureContext
-            ? 'Browser ini belum mendukung kamera live. Gunakan tombol Kamera HP atau Pilih Foto di bawah.'
-            : 'Browser membatasi kamera live di http:// lokal. Ketuk "Kamera HP" atau "Pilih Foto" untuk tetap memberi timestamp.'
+            ? 'Perangkat ini belum mendukung kamera live WebView.'
+            : 'Browser membatasi akses kamera live pada koneksi non-HTTPS.'
         );
         return;
       }
 
       setCameraState('starting');
-      setCameraMessage('Mengaktifkan kamera...');
+      setCameraMessage('Mengaktifkan kamera live...');
       const ideal = getIdealCameraConstraint(configRef.current.resolutionPreset);
 
+      const attemptStream = async (): Promise<MediaStream> => {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: facingMode },
+              width: { ideal: ideal.width },
+              height: { ideal: ideal.height }
+            },
+            audio: false
+          });
+        } catch (firstErr) {
+          if (firstErr instanceof DOMException && firstErr.name === 'NotAllowedError') {
+            throw firstErr;
+          }
+          try {
+            return await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: facingMode } },
+              audio: false
+            });
+          } catch {
+            return await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false
+            });
+          }
+        }
+      };
+
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: facingMode },
-            width: { ideal: ideal.width },
-            height: { ideal: ideal.height }
-          },
-          audio: false
-        });
+        const stream = await attemptStream();
 
         if (cancelled) {
           for (const track of stream.getTracks()) track.stop();
@@ -507,8 +538,8 @@ export function TimestampCameraDialog({
         setCameraState('fallback');
         const msg =
           err instanceof DOMException && err.name === 'NotAllowedError'
-            ? 'Izin kamera ditolak. Izinkan kamera di browser atau gunakan "Kamera HP" / "Pilih Foto".'
-            : 'Kamera live tidak tersedia di perangkat ini. Gunakan "Kamera HP" atau "Pilih Foto".';
+            ? 'Izin kamera ditolak. Aktifkan izin kamera lalu ketuk Muat Ulang Kamera.'
+            : 'Kamera live belum siap atau sedang dipakai aplikasi lain.';
         setCameraMessage(msg);
       }
     }
@@ -664,11 +695,6 @@ export function TimestampCameraDialog({
     setConfig((prev) => ({ ...prev, [key]: value }));
   }
 
-  function openStudioTab(tab: StudioTab) {
-    setActiveTab(tab);
-    setDrawerOpen(true);
-  }
-
   function handleSwitchClockMode(mode: 'live' | 'manual') {
     if (mode === 'manual') {
       const now = new Date();
@@ -692,26 +718,6 @@ export function TimestampCameraDialog({
     }));
   }
 
-  function handleApplyManualCoords() {
-    const lat = Number(latDraft.trim().replace(',', '.'));
-    const lon = Number(lonDraft.trim().replace(',', '.'));
-    if (!isValidCoordinatePair(lat, lon)) {
-      setLocationError('Format koordinat tidak valid. Contoh: -6.208763 dan 106.845599');
-      return;
-    }
-    const cleanLat = Number(lat.toFixed(6));
-    const cleanLon = Number(lon.toFixed(6));
-    setLatDraft(String(cleanLat));
-    setLonDraft(String(cleanLon));
-    setConfig((prev) => ({
-      ...prev,
-      latitude: cleanLat,
-      longitude: cleanLon,
-      accuracyMeters: null
-    }));
-    void refreshAddressFromCoords(cleanLat, cleanLon, false);
-  }
-
   function handleCaptureFromLive() {
     const video = videoRef.current;
     if (!video || video.readyState < 2 || video.videoWidth === 0) return;
@@ -719,65 +725,14 @@ export function TimestampCameraDialog({
     const rawCanvas = document.createElement('canvas');
     const oriented = drawOrientedVideoFrame(rawCanvas, video, rotationRef.current, mirrorCamera);
 
+    setIsEditingFromHistory(false);
+    setConfig((prev) => (prev.clockMode === 'live' ? prev : { ...prev, clockMode: 'live' }));
     setSourceSize({ width: oriented.width, height: oriented.height });
     setCapturedSource({
       drawable: rawCanvas,
       width: oriented.width,
       height: oriented.height
     });
-  }
-
-  async function loadImageFileIntoPreview(file: File) {
-    if (typeof createImageBitmap === 'function') {
-      let bitmap: ImageBitmap;
-      try {
-        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-      } catch {
-        bitmap = await createImageBitmap(file);
-      }
-      clearCapturedSource();
-      setSourceSize({ width: bitmap.width, height: bitmap.height });
-      setCapturedSource({
-        drawable: bitmap,
-        width: bitmap.width,
-        height: bitmap.height,
-        cleanup: () => bitmap.close()
-      });
-      return;
-    }
-
-    const url = URL.createObjectURL(file);
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Gagal memuat gambar.'));
-      el.src = url;
-    });
-    const rawCanvas = document.createElement('canvas');
-    rawCanvas.width = img.naturalWidth;
-    rawCanvas.height = img.naturalHeight;
-    const rawCtx = rawCanvas.getContext('2d');
-    rawCtx?.drawImage(img, 0, 0);
-    URL.revokeObjectURL(url);
-    clearCapturedSource();
-    setSourceSize({ width: rawCanvas.width, height: rawCanvas.height });
-    setCapturedSource({
-      drawable: rawCanvas,
-      width: rawCanvas.width,
-      height: rawCanvas.height
-    });
-  }
-
-  async function handlePickedImageFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    try {
-      await loadImageFileIntoPreview(file);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Gagal membuka foto.');
-    }
   }
 
   async function renderExportCanvas(): Promise<{
@@ -887,6 +842,7 @@ export function TimestampCameraDialog({
         liveConfigBackupRef.current = { ...configRef.current };
       }
       editingGalleryUriRef.current = item.uri;
+      setIsEditingFromHistory(true);
 
       if (draft.hasEditableDraft && draft.metaJson) {
         try {
@@ -910,8 +866,6 @@ export function TimestampCameraDialog({
                 toLocalTimeInputValue(new Date())
             };
             setConfig(merged);
-            setLatDraft(merged.latitude !== null ? String(merged.latitude) : '');
-            setLonDraft(merged.longitude !== null ? String(merged.longitude) : '');
           }
         } catch {
           // Keep current config if draft metadata fails to parse
@@ -1212,9 +1166,8 @@ export function TimestampCameraDialog({
   function handleResetConfig() {
     const fresh = createDefaultTimestampConfig();
     setConfig(fresh);
-    setLatDraft('');
-    setLonDraft('');
     setMiniMapCanvas(null);
+    void refreshGpsAndAddress(true);
     onNotify('Pengaturan timestamp dikembalikan ke standar.');
   }
 
@@ -1235,7 +1188,7 @@ export function TimestampCameraDialog({
       <div
         className={`ts-fullscreen-shell ${drawerOpen ? 'drawer-open' : ''} ${
           isLandscapeLayout ? 'ts-landscape-compact' : ''
-        } ${relativeRotationCW !== 0 ? `ts-virtual-rot-${relativeRotationCW}` : ''} ${
+        } ${effectiveRotationCW !== 0 ? `ts-virtual-rot-${effectiveRotationCW}` : ''} ${
           capturedSource ? 'ts-mode-captured' : 'ts-mode-live'
         }`}
       >
@@ -1263,26 +1216,20 @@ export function TimestampCameraDialog({
             <div className="ts-fallback-stage">
               <Camera size={42} style={{ color: '#E56440' }} aria-hidden="true" />
               <p className="scanner-status-text">
-                {cameraMessage || 'Mengaktifkan kamera penuh...'}
+                {cameraMessage || 'Mengaktifkan kamera live...'}
               </p>
-              <div className="ts-fallback-btns">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => nativeCameraInputRef.current?.click()}
-                >
-                  <Camera size={16} aria-hidden="true" />
-                  Buka Kamera HP
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-subtle"
-                  onClick={() => galleryInputRef.current?.click()}
-                >
-                  <ImagePlus size={16} aria-hidden="true" />
-                  Pilih Foto
-                </button>
-              </div>
+              {cameraState === 'fallback' && (
+                <div className="ts-fallback-btns">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setCameraRetryTick((t) => t + 1)}
+                  >
+                    <RefreshCw size={16} aria-hidden="true" />
+                    Muat Ulang Kamera Live
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1298,23 +1245,16 @@ export function TimestampCameraDialog({
                 <X size={18} aria-hidden="true" />
               </button>
 
-              <button
-                type="button"
-                className="ts-hud-pill mono"
-                onClick={() => openStudioTab('size')}
-                title="Atur resolusi & ukuran"
-              >
+              <div className="ts-hud-pill ts-hud-status mono" aria-label="Resolusi dan skala stamp">
                 <span className={`ts-live-dot ${capturedSource ? 'frozen' : ''}`} aria-hidden="true" />
                 <span>{outputDims.width}×{outputDims.height}</span>
                 <span>•</span>
                 <span>{Math.round(config.textScale * 100)}%</span>
-              </button>
+              </div>
 
-              <button
-                type="button"
-                className={`ts-hud-pill ${hasValidCoords ? 'gps-ok' : ''}`}
-                onClick={() => openStudioTab('location')}
-                title="Atur koordinat, alamat & mini-map"
+              <div
+                className={`ts-hud-pill ts-hud-status ${hasValidCoords ? 'gps-ok' : ''}`}
+                aria-label="Status lokasi GPS"
               >
                 <MapPin size={13} aria-hidden="true" />
                 <span>
@@ -1326,80 +1266,49 @@ export function TimestampCameraDialog({
                         ? previewParts.locationTitle || 'GPS Siap'
                         : 'Lokasi Mati'}
                 </span>
-              </button>
+              </div>
             </div>
 
-            <div className="ts-hud-cluster">
-              {!capturedSource && cameraState === 'live' && (
-                <>
-                  <button
-                    type="button"
-                    className={`ts-hud-btn ${showGrid ? 'active' : ''}`}
-                    aria-pressed={showGrid}
-                    onClick={() => setShowGrid((v) => !v)}
-                    title="Garis bantu 3×3"
-                    aria-label="Garis bantu kamera 3 kali 3"
-                  >
-                    <Grid3x3 size={17} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className={`ts-hud-btn ${mirrorCamera ? 'active' : ''}`}
-                    aria-pressed={mirrorCamera}
-                    onClick={() => setMirrorCamera((v) => !v)}
-                    title="Balik cermin horizontal"
-                    aria-label="Balik cermin horizontal"
-                  >
-                    <FlipHorizontal2 size={17} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="ts-hud-btn"
-                    onClick={() =>
-                      setFacingMode((m) => {
-                        const next = m === 'environment' ? 'user' : 'environment';
-                        setMirrorCamera(next === 'user');
-                        return next;
-                      })
-                    }
-                    title="Ganti kamera depan / belakang"
-                    aria-label="Ganti kamera depan atau belakang"
-                  >
-                    <SwitchCamera size={17} aria-hidden="true" />
-                  </button>
-                </>
-              )}
-
-              <button
-                type="button"
-                className={`ts-hud-btn ${drawerOpen ? 'active' : ''}`}
-                aria-expanded={drawerOpen}
-                onClick={() => setDrawerOpen((v) => !v)}
-                title="Pengaturan timestamp, peta & ukuran"
-                aria-label="Buka atau tutup pengaturan timestamp"
-              >
-                <SlidersHorizontal size={17} aria-hidden="true" />
-              </button>
-            </div>
+            {!capturedSource && cameraState === 'live' && (
+              <div className="ts-hud-cluster">
+                <button
+                  type="button"
+                  className={`ts-hud-btn ${showGrid ? 'active' : ''}`}
+                  aria-pressed={showGrid}
+                  onClick={() => setShowGrid((v) => !v)}
+                  title="Garis bantu 3×3"
+                  aria-label="Garis bantu kamera 3 kali 3"
+                >
+                  <Grid3x3 size={17} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={`ts-hud-btn ${mirrorCamera ? 'active' : ''}`}
+                  aria-pressed={mirrorCamera}
+                  onClick={() => setMirrorCamera((v) => !v)}
+                  title="Balik cermin horizontal"
+                  aria-label="Balik cermin horizontal"
+                >
+                  <FlipHorizontal2 size={17} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="ts-hud-btn"
+                  onClick={() =>
+                    setFacingMode((m) => {
+                      const next = m === 'environment' ? 'user' : 'environment';
+                      setMirrorCamera(next === 'user');
+                      return next;
+                    })
+                  }
+                  title="Ganti kamera depan / belakang"
+                  aria-label="Ganti kamera depan atau belakang"
+                >
+                  <SwitchCamera size={17} aria-hidden="true" />
+                </button>
+              </div>
+            )}
           </div>
-
-          <input
-            ref={nativeCameraInputRef}
-            type="file"
-            accept="image/*"
-            capture={facingMode === 'user' ? 'user' : 'environment'}
-            className="visually-hidden"
-            onChange={handlePickedImageFile}
-            aria-label="Ambil foto dengan kamera HP"
-          />
-          <input
-            ref={galleryInputRef}
-            type="file"
-            accept="image/*"
-            className="visually-hidden"
-            onChange={handlePickedImageFile}
-            aria-label="Pilih foto dari galeri"
-          />
 
           {/* Bottom Floating Shutter / Action HUD */}
           <div className={`ts-hud-bottom ${capturedSource ? 'ts-captured-bar' : 'ts-rail-right'}`}>
@@ -1457,17 +1366,11 @@ export function TimestampCameraDialog({
                   <button
                     type="button"
                     className={`ts-hud-pill ts-gallery-btn ${savedGallery.length > 0 ? 'has-thumb' : ''}`}
-                    onClick={() => {
-                      if (savedGallery.length > 0) {
-                        setGallerySheetOpen(true);
-                      } else {
-                        galleryInputRef.current?.click();
-                      }
-                    }}
+                    onClick={() => setGallerySheetOpen(true)}
                     aria-label={
                       savedGallery.length > 0
-                        ? `Buka galeri timestamp (${savedGallery.length} foto)`
-                        : 'Pilih foto dari galeri'
+                        ? `Buka riwayat foto timestamp (${savedGallery.length} foto)`
+                        : 'Buka riwayat foto timestamp'
                     }
                   >
                     {savedGallery[0]?.thumbDataUrl ? (
@@ -1480,47 +1383,38 @@ export function TimestampCameraDialog({
                       <ImagePlus size={15} aria-hidden="true" />
                     )}
                     <span>
-                      {savedGallery.length > 0 ? `Galeri (${savedGallery.length})` : 'Galeri'}
+                      {savedGallery.length > 0 ? `Riwayat (${savedGallery.length})` : 'Riwayat'}
                     </span>
                   </button>
-                  {cameraState !== 'live' && (
-                    <button
-                      type="button"
-                      className="ts-hud-pill"
-                      onClick={() => setCameraRetryTick((t) => t + 1)}
-                    >
-                      <RefreshCw size={14} aria-hidden="true" />
-                      <span>Live</span>
-                    </button>
-                  )}
                 </div>
 
-                {cameraState === 'live' ? (
-                  <button
-                    type="button"
-                    className="ts-shutter-ring"
-                    onClick={handleCaptureFromLive}
-                    aria-label="Ambil foto dengan timestamp"
-                  >
-                    <span className="ts-shutter-core" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="ts-shutter-ring"
-                    onClick={() => nativeCameraInputRef.current?.click()}
-                    aria-label="Buka kamera perangkat"
-                  >
-                    <span className="ts-shutter-core">
-                      <Camera size={22} aria-hidden="true" />
-                    </span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="ts-shutter-ring"
+                  disabled={cameraState === 'starting' || cameraState === 'idle'}
+                  onClick={() => {
+                    if (cameraState === 'live') {
+                      handleCaptureFromLive();
+                    } else if (cameraState === 'fallback') {
+                      setCameraRetryTick((t) => t + 1);
+                    }
+                  }}
+                  aria-label={
+                    cameraState === 'live'
+                      ? 'Ambil foto dengan timestamp'
+                      : 'Muat ulang kamera live'
+                  }
+                >
+                  <span className="ts-shutter-core">
+                    {cameraState !== 'live' && <Camera size={22} aria-hidden="true" />}
+                  </span>
+                </button>
 
                 <div className="ts-hud-side ts-hud-side-right">
                   <button
                     type="button"
-                    className="ts-hud-pill"
+                    className={`ts-hud-pill ${drawerOpen ? 'active' : ''}`}
+                    aria-expanded={drawerOpen}
                     onClick={() => setDrawerOpen((v) => !v)}
                   >
                     <SlidersHorizontal size={15} aria-hidden="true" />
@@ -1532,37 +1426,31 @@ export function TimestampCameraDialog({
           </div>
 
           {gallerySheetOpen && (
-            <div className="ts-gallery-sheet" role="dialog" aria-label="Galeri Kamera Timestamp">
+            <div className="ts-gallery-sheet" role="dialog" aria-label="Riwayat Kamera Timestamp">
               <div className="ts-gallery-sheet-head">
                 <div>
-                  <div className="ts-drawer-title">Galeri Kamera Timestamp</div>
+                  <div className="ts-drawer-title">Riwayat Kamera Timestamp</div>
                   <span className="panel-kicker">
                     Tersimpan di Pictures/HayyanDrop ({savedGallery.length} foto)
                   </span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-subtle"
-                    onClick={() => {
-                      setGallerySheetOpen(false);
-                      galleryInputRef.current?.click();
-                    }}
-                  >
-                    <ImagePlus size={14} aria-hidden="true" />
-                    Galeri HP
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-icon"
-                    onClick={() => setGallerySheetOpen(false)}
-                    aria-label="Tutup galeri timestamp"
-                  >
-                    <X size={16} aria-hidden="true" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  onClick={() => setGallerySheetOpen(false)}
+                  aria-label="Tutup riwayat timestamp"
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
               </div>
 
+              {savedGallery.length === 0 ? (
+                <div className="ts-gallery-empty">
+                  <p className="scanner-status-text">
+                    Belum ada foto di riwayat timestamp. Ambil foto dari kamera live lalu klik Simpan.
+                  </p>
+                </div>
+              ) : (
               <div className="ts-gallery-grid">
                 {savedGallery.map((item) => {
                   const busyItem = galleryBusyId === item.id;
@@ -1623,6 +1511,7 @@ export function TimestampCameraDialog({
                   );
                 })}
               </div>
+              )}
             </div>
           )}
         </div>
@@ -1738,25 +1627,45 @@ export function TimestampCameraDialog({
                         />
                         <span>Koordinat</span>
                       </label>
-                      <label className="ts-check-chip">
-                        <input
-                          type="checkbox"
-                          checked={config.autoFetchLocation}
-                          onChange={(e) => updateConfig('autoFetchLocation', e.target.checked)}
-                        />
-                        <span>Auto Saat Buka</span>
-                      </label>
                     </div>
 
                     {locationError && (
                       <p className="ts-inline-warn">{locationError}</p>
                     )}
 
-                    {hasValidCoords && (
-                      <div className="ts-coord-preview mono">
-                        {formatCoordinates(config.latitude!, config.longitude!, config.coordFormat)}
+                    <div className="ts-auto-loc-card">
+                      <div className="ts-field">
+                        <span className="ts-auto-loc-label">Koordinat Otomatis</span>
+                        <div className="ts-coord-preview mono">
+                          {hasValidCoords
+                            ? formatCoordinates(
+                                config.latitude!,
+                                config.longitude!,
+                                config.coordFormat
+                              )
+                            : locatingStatus === 'gps'
+                              ? 'Mencari koordinat GPS...'
+                              : 'Menunggu sinyal GPS...'}
+                        </div>
                       </div>
-                    )}
+                      <div className="ts-field">
+                        <span className="ts-auto-loc-label">Alamat Lokasi Otomatis</span>
+                        <div className="ts-auto-loc-box">
+                          {config.locationTitle || config.locationAddress ? (
+                            <>
+                              {config.locationTitle && <strong>{config.locationTitle}</strong>}
+                              {config.locationAddress && <span>{config.locationAddress}</span>}
+                            </>
+                          ) : (
+                            <span className="panel-kicker">
+                              {locatingStatus === 'address'
+                                ? 'Memuat alamat otomatis dari peta...'
+                                : 'Alamat terisi otomatis dari GPS & peta.'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
                   <div className="ts-field-group">
@@ -1815,94 +1724,6 @@ export function TimestampCameraDialog({
                         />
                       </div>
                     )}
-
-                    <div className="ts-grid-2">
-                      <div className="ts-field">
-                        <label htmlFor="ts-lat-input">Latitude</label>
-                        <input
-                          id="ts-lat-input"
-                          type="text"
-                          inputMode="decimal"
-                          className="ts-input mono"
-                          placeholder="-6.208763"
-                          value={latDraft}
-                          onChange={(e) => setLatDraft(e.target.value)}
-                        />
-                      </div>
-                      <div className="ts-field">
-                        <label htmlFor="ts-lon-input">Longitude</label>
-                        <input
-                          id="ts-lon-input"
-                          type="text"
-                          inputMode="decimal"
-                          className="ts-input mono"
-                          placeholder="106.845599"
-                          value={lonDraft}
-                          onChange={(e) => setLonDraft(e.target.value)}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="ts-row-between">
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-subtle"
-                        onClick={handleApplyManualCoords}
-                      >
-                        Terapkan Koordinat & Ambil Alamat
-                      </button>
-                      {hasValidCoords && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => {
-                            setLatDraft('');
-                            setLonDraft('');
-                            setMiniMapCanvas(null);
-                            setConfig((prev) => ({
-                              ...prev,
-                              latitude: null,
-                              longitude: null,
-                              accuracyMeters: null
-                            }));
-                          }}
-                        >
-                          Hapus Pin
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="ts-field-group">
-                    <span className="ts-section-label">Edit Alamat Lokasi</span>
-                    <div className="ts-field">
-                      <label htmlFor="ts-location-title">Judul Jalan / Area</label>
-                      <input
-                        id="ts-location-title"
-                        type="text"
-                        className="ts-input"
-                        placeholder="Otomatis dari map atau ketik manual..."
-                        value={config.locationTitle}
-                        onChange={(e) =>
-                          updateConfig('locationTitle', sanitizeStampText(e.target.value, 100))
-                        }
-                        maxLength={100}
-                      />
-                    </div>
-                    <div className="ts-field">
-                      <label htmlFor="ts-location-address">Alamat Lengkap</label>
-                      <textarea
-                        id="ts-location-address"
-                        rows={2}
-                        className="ts-input ts-textarea"
-                        placeholder="Kecamatan, Kota/Kabupaten, Provinsi, Kode Pos..."
-                        value={config.locationAddress}
-                        onChange={(e) =>
-                          updateConfig('locationAddress', sanitizeStampText(e.target.value, 220))
-                        }
-                        maxLength={220}
-                      />
-                    </div>
                   </div>
                 </div>
               )}
@@ -1915,27 +1736,31 @@ export function TimestampCameraDialog({
                         <Clock size={14} aria-hidden="true" />
                         Jam, Hari & Tanggal
                       </span>
-                      <div className="segmented-bar ts-mini-seg" role="group" aria-label="Sumber waktu">
-                        <button
-                          type="button"
-                          className="seg-btn"
-                          aria-selected={config.clockMode === 'live'}
-                          onClick={() => handleSwitchClockMode('live')}
-                        >
-                          Otomatis
-                        </button>
-                        <button
-                          type="button"
-                          className="seg-btn"
-                          aria-selected={config.clockMode === 'manual'}
-                          onClick={() => handleSwitchClockMode('manual')}
-                        >
-                          Edit Manual
-                        </button>
-                      </div>
+                      {isEditingFromHistory ? (
+                        <div className="segmented-bar ts-mini-seg" role="group" aria-label="Sumber waktu">
+                          <button
+                            type="button"
+                            className="seg-btn"
+                            aria-selected={config.clockMode === 'live'}
+                            onClick={() => handleSwitchClockMode('live')}
+                          >
+                            Otomatis
+                          </button>
+                          <button
+                            type="button"
+                            className="seg-btn"
+                            aria-selected={config.clockMode === 'manual'}
+                            onClick={() => handleSwitchClockMode('manual')}
+                          >
+                            Edit Manual
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="ts-value-badge">Otomatis</span>
+                      )}
                     </div>
 
-                    {config.clockMode === 'manual' && (
+                    {isEditingFromHistory && config.clockMode === 'manual' && (
                       <div className="ts-grid-2">
                         <div className="ts-field">
                           <label htmlFor="ts-manual-date">Tanggal</label>

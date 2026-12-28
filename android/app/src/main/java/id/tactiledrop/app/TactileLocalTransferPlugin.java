@@ -27,6 +27,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.Size;
 import android.view.OrientationEventListener;
@@ -1153,19 +1154,21 @@ public class TactileLocalTransferPlugin extends Plugin {
         mainHandler.post(() -> {
             stopOrientationWatchInternal();
             lastEmittedRelativeCW = -1;
+            int initialScreenCW = getScreenRotationCW();
+            lastPhysicalUprightCW = initialScreenCW;
 
             orientationListener = new OrientationEventListener(ctx, SensorManager.SENSOR_DELAY_UI) {
                 @Override
                 public void onOrientationChanged(int orientation) {
                     if (orientation == OrientationEventListener.ORIENTATION_UNKNOWN) return;
                     int nextPhysical = lastPhysicalUprightCW;
-                    if (orientation >= 332 || orientation <= 28) {
+                    if (orientation >= 325 || orientation <= 35) {
                         nextPhysical = 0;
-                    } else if (orientation >= 62 && orientation <= 118) {
+                    } else if (orientation >= 55 && orientation <= 125) {
                         nextPhysical = 270;
-                    } else if (orientation >= 152 && orientation <= 208) {
+                    } else if (orientation >= 145 && orientation <= 215) {
                         nextPhysical = 180;
-                    } else if (orientation >= 242 && orientation <= 298) {
+                    } else if (orientation >= 235 && orientation <= 305) {
                         nextPhysical = 90;
                     }
                     if (nextPhysical != lastPhysicalUprightCW) {
@@ -1187,14 +1190,20 @@ public class TactileLocalTransferPlugin extends Plugin {
                     public void onDisplayRemoved(int displayId) {}
                     @Override
                     public void onDisplayChanged(int displayId) {
-                        mainHandler.postDelayed(() -> emitOrientationIfChanged(), 60L);
+                        mainHandler.postDelayed(() -> {
+                            int updatedScreenCW = getScreenRotationCW();
+                            if (isAutoRotateEnabled(ctx) || updatedScreenCW != 0) {
+                                lastPhysicalUprightCW = updatedScreenCW;
+                            }
+                            emitOrientationIfChanged();
+                        }, 60L);
                     }
                 };
                 dm.registerDisplayListener(displayListener, mainHandler);
             }
 
             int screenCW = getScreenRotationCW();
-            int relCW = (lastPhysicalUprightCW - screenCW + 360) % 360;
+            int relCW = computeRelativeRotationCW(ctx, screenCW, lastPhysicalUprightCW);
             lastEmittedRelativeCW = relCW;
 
             JSObject res = new JSObject();
@@ -1249,9 +1258,32 @@ public class TactileLocalTransferPlugin extends Plugin {
         return 0;
     }
 
+    private boolean isAutoRotateEnabled(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            return Settings.System.getInt(
+                ctx.getContentResolver(),
+                Settings.System.ACCELEROMETER_ROTATION,
+                0
+            ) == 1;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private int computeRelativeRotationCW(Context ctx, int screenCW, int physicalUprightCW) {
+        // When system auto-rotate is active or the display itself is already rotated,
+        // Android handles orientation natively so virtual rotation stays 0 to prevent double/inverted rotation.
+        if (isAutoRotateEnabled(ctx) || screenCW != 0) {
+            return 0;
+        }
+        return (physicalUprightCW - screenCW + 360) % 360;
+    }
+
     private void emitOrientationIfChanged() {
+        Context ctx = getContext();
         int screenCW = getScreenRotationCW();
-        int relCW = (lastPhysicalUprightCW - screenCW + 360) % 360;
+        int relCW = computeRelativeRotationCW(ctx, screenCW, lastPhysicalUprightCW);
         if (relCW != lastEmittedRelativeCW) {
             lastEmittedRelativeCW = relCW;
             JSObject payload = new JSObject();
