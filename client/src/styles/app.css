@@ -1357,27 +1357,33 @@ dialog.tactile-dialog.ts-camera-dialog[open] {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
   background: radial-gradient(circle at center, #181614 0%, #090807 100%);
   overflow: hidden;
 }
 
 .ts-canvas-frame {
   position: relative;
+  flex: 1 1 0%;
   width: 100%;
   height: 100%;
-  display: grid;
-  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
   padding-block: max(58px, env(safe-area-inset-top, 0px)) max(92px, env(safe-area-inset-bottom, 0px));
   padding-inline: max(8px, env(safe-area-inset-left, 0px)) max(8px, env(safe-area-inset-right, 0px));
 }
 
 .ts-full-canvas {
-  max-width: 100%;
-  max-height: 100%;
-  width: auto;
-  height: auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
   object-fit: contain;
   display: block;
   border-radius: 6px;
@@ -1422,6 +1428,8 @@ dialog.tactile-dialog.ts-camera-dialog[open] {
 }
 
 .ts-fallback-stage {
+  margin: auto;
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1459,7 +1467,7 @@ dialog.tactile-dialog.ts-camera-dialog[open] {
 .ts-hud-cluster {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
   min-width: 0;
   pointer-events: auto;
@@ -1480,6 +1488,7 @@ dialog.tactile-dialog.ts-camera-dialog[open] {
 }
 
 .ts-hud-btn {
+  flex: none;
   min-inline-size: 38px;
   min-block-size: 38px;
   border-radius: 999px;
@@ -1487,12 +1496,13 @@ dialog.tactile-dialog.ts-camera-dialog[open] {
 }
 
 .ts-hud-pill {
+  min-width: 0;
   min-block-size: 34px;
   padding: 4px 11px;
   border-radius: 999px;
   font-size: 0.74rem;
   font-weight: 600;
-  max-width: min(220px, 44dvw);
+  max-width: min(180px, 38dvw);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2098,7 +2108,7 @@ dialog.tactile-dialog.ts-camera-dialog[open] {
 }
 
 .ts-fullscreen-shell.ts-landscape-compact .ts-hud-top {
-  padding-block: max(8px, env(safe-area-inset-top, 0px)) 6px;
+  padding-block: 8px 6px;
   padding-inline: max(14px, env(safe-area-inset-left, 0px), env(safe-area-inset-top, 0px))
     max(14px, env(safe-area-inset-right, 0px), env(safe-area-inset-bottom, 0px));
 }
@@ -2108,14 +2118,15 @@ dialog.tactile-dialog.ts-camera-dialog[open] {
 }
 
 .ts-fullscreen-shell.ts-landscape-compact.ts-mode-live .ts-canvas-frame {
-  padding-block: max(46px, env(safe-area-inset-top, 0px)) 10px;
+  padding-block: 54px 12px;
   padding-inline: max(12px, env(safe-area-inset-left, 0px), env(safe-area-inset-top, 0px))
-    102px;
+    104px;
 }
 
 .ts-fullscreen-shell.ts-landscape-compact.ts-mode-captured .ts-canvas-frame {
-  padding-block: max(46px, env(safe-area-inset-top, 0px)) 64px;
-  padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
+  padding-block: 54px 64px;
+  padding-inline: max(12px, env(safe-area-inset-left, 0px), env(safe-area-inset-top, 0px))
+    max(12px, env(safe-area-inset-right, 0px), env(safe-area-inset-bottom, 0px));
 }
 
 .ts-fullscreen-shell.ts-landscape-compact .ts-hud-bottom.ts-rail-right {

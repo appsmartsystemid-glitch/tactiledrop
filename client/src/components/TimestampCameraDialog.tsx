@@ -7,9 +7,6 @@ import {
   Clock,
   Compass,
   Download,
-  FlipHorizontal2,
-  FlipVertical2,
-  Grid3x3,
   ImagePlus,
   Map as MapIcon,
   MapPin,
@@ -183,14 +180,11 @@ function drawOrientedVideoFrame(
 function shouldFlipCamera180(
   isNative: boolean,
   facingMode: 'environment' | 'user',
-  rotationCW: RelativeRotationCW,
-  manualOverride: boolean
+  rotationCW: RelativeRotationCW
 ): boolean {
   // On Android WebView, front camera video orientation in landscape (90/270) is 180 deg inverted
   // relative to rear camera when rotating portrait frames to landscape.
-  const autoFrontLandscapeFlip =
-    isNative && facingMode === 'user' && (rotationCW === 90 || rotationCW === 270);
-  return autoFrontLandscapeFlip !== manualOverride;
+  return isNative && facingMode === 'user' && (rotationCW === 90 || rotationCW === 270);
 }
 
 function isCompactLandscapeViewport(): boolean {
@@ -221,11 +215,8 @@ export function TimestampCameraDialog({
   const [savedGallery, setSavedGallery] = useState<TimestampPhotoGalleryItem[]>([]);
   const [galleryBusyId, setGalleryBusyId] = useState<string | null>(null);
   const [isEditingFromHistory, setIsEditingFromHistory] = useState(false);
-  const [showGrid, setShowGrid] = useState(false);
   const [activeTab, setActiveTab] = useState<StudioTab>('location');
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('user');
-  const [mirrorCamera, setMirrorCamera] = useState(true);
-  const [rotate180Override, setRotate180Override] = useState(false);
   const [relativeRotationCW, setRelativeRotationCW] = useState<RelativeRotationCW>(0);
   const [viewportLandscapeCompact, setViewportLandscapeCompact] = useState<boolean>(() =>
     isCompactLandscapeViewport()
@@ -257,10 +248,6 @@ export function TimestampCameraDialog({
   configRef.current = config;
   const facingModeRef = useRef(facingMode);
   facingModeRef.current = facingMode;
-  const mirrorRef = useRef(mirrorCamera);
-  mirrorRef.current = mirrorCamera;
-  const rotate180OverrideRef = useRef(rotate180Override);
-  rotate180OverrideRef.current = rotate180Override;
   const rotationRef = useRef<RelativeRotationCW>(effectiveRotationCW);
   rotationRef.current = effectiveRotationCW;
   const miniMapRef = useRef<HTMLCanvasElement | null>(miniMapCanvas);
@@ -384,8 +371,6 @@ export function TimestampCameraDialog({
       setGallerySheetOpen(false);
       setRelativeRotationCW(0);
       setFacingMode('user');
-      setMirrorCamera(true);
-      setRotate180Override(false);
       setIsEditingFromHistory(false);
       orientedCanvasRef.current = null;
       restoreLiveConfigIfEditing();
@@ -652,18 +637,14 @@ export function TimestampCameraDialog({
         const vw = video.videoWidth;
         const vh = video.videoHeight;
         const rot = rotationRef.current;
-        const mirror = mirrorRef.current;
-        const flip180 = shouldFlipCamera180(
-          isNative,
-          facingModeRef.current,
-          rot,
-          rotate180OverrideRef.current
-        );
+        const currentFacing = facingModeRef.current;
+        const mirrorLivePreview = currentFacing === 'user';
+        const flip180 = shouldFlipCamera180(isNative, currentFacing, rot);
 
         let drawSource: CanvasImageSource = video;
         let effW = vw;
         let effH = vh;
-        let mirrorInCover = mirror;
+        let mirrorInCover = mirrorLivePreview;
 
         if (rot !== 0 || flip180) {
           if (!orientedCanvasRef.current) {
@@ -673,7 +654,7 @@ export function TimestampCameraDialog({
             orientedCanvasRef.current,
             video,
             rot,
-            mirror,
+            mirrorLivePreview,
             flip180
           );
           drawSource = orientedCanvasRef.current;
@@ -771,21 +752,15 @@ export function TimestampCameraDialog({
     const video = videoRef.current;
     if (!video || video.readyState < 2 || video.videoWidth === 0) return;
 
-    // Keep front camera live preview mirrored like a mirror, while captured/saved
+    // Live preview for front camera is mirrored like a mirror, while captured/saved
     // photos remain un-mirrored so text and subjects appear normally.
-    const captureMirror = facingMode === 'user' ? false : mirrorCamera;
-    const flip180 = shouldFlipCamera180(
-      isNative,
-      facingMode,
-      rotationRef.current,
-      rotate180Override
-    );
+    const flip180 = shouldFlipCamera180(isNative, facingMode, rotationRef.current);
     const rawCanvas = document.createElement('canvas');
     const oriented = drawOrientedVideoFrame(
       rawCanvas,
       video,
       rotationRef.current,
-      captureMirror,
+      false,
       flip180
     );
 
@@ -1267,14 +1242,6 @@ export function TimestampCameraDialog({
                 className="ts-full-canvas"
                 aria-label="Pratinjau kamera dengan timestamp dan peta lokasi"
               />
-              {showGrid && !capturedSource && (
-                <div className="ts-thirds-grid" aria-hidden="true">
-                  <span className="ts-grid-v1" />
-                  <span className="ts-grid-v2" />
-                  <span className="ts-grid-h1" />
-                  <span className="ts-grid-h2" />
-                </div>
-              )}
             </div>
           ) : (
             <div className="ts-fallback-stage">
@@ -1315,10 +1282,16 @@ export function TimestampCameraDialog({
                 <span>•</span>
                 <span>{Math.round(config.textScale * 100)}%</span>
               </div>
+            </div>
 
-              <div
-                className={`ts-hud-pill ts-hud-status ${hasValidCoords ? 'gps-ok' : ''}`}
-                aria-label="Status lokasi GPS"
+            <div className="ts-hud-cluster">
+              <button
+                type="button"
+                className={`ts-hud-pill ${hasValidCoords ? 'gps-ok' : ''}`}
+                disabled={locatingStatus !== 'idle'}
+                onClick={() => void refreshGpsAndAddress(false)}
+                title="Perbarui lokasi GPS dan alamat"
+                aria-label="Perbarui lokasi GPS"
               >
                 <MapPin size={13} aria-hidden="true" />
                 <span>
@@ -1328,65 +1301,24 @@ export function TimestampCameraDialog({
                       ? 'Memuat Alamat...'
                       : hasValidCoords
                         ? previewParts.locationTitle || 'GPS Siap'
-                        : 'Lokasi Mati'}
+                        : 'GPS Mati'}
                 </span>
-              </div>
-            </div>
+              </button>
 
-            {!capturedSource && cameraState === 'live' && (
-              <div className="ts-hud-cluster">
-                <button
-                  type="button"
-                  className={`ts-hud-btn ${showGrid ? 'active' : ''}`}
-                  aria-pressed={showGrid}
-                  onClick={() => setShowGrid((v) => !v)}
-                  title="Garis bantu 3×3"
-                  aria-label="Garis bantu kamera 3 kali 3"
-                >
-                  <Grid3x3 size={17} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className={`ts-hud-btn ${mirrorCamera ? 'active' : ''}`}
-                  aria-pressed={mirrorCamera}
-                  onClick={() => setMirrorCamera((v) => !v)}
-                  title={
-                    facingMode === 'user'
-                      ? 'Balik cermin pratinjau (hasil foto tetap normal)'
-                      : 'Balik cermin horizontal'
-                  }
-                  aria-label="Balik cermin horizontal"
-                >
-                  <FlipHorizontal2 size={17} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className={`ts-hud-btn ${rotate180Override ? 'active' : ''}`}
-                  aria-pressed={rotate180Override}
-                  onClick={() => setRotate180Override((v) => !v)}
-                  title="Putar kamera 180 derajat"
-                  aria-label="Putar kamera 180 derajat"
-                >
-                  <FlipVertical2 size={17} aria-hidden="true" />
-                </button>
+              {!capturedSource && cameraState === 'live' && (
                 <button
                   type="button"
                   className="ts-hud-btn"
                   onClick={() =>
-                    setFacingMode((m) => {
-                      const next = m === 'environment' ? 'user' : 'environment';
-                      setMirrorCamera(next === 'user');
-                      setRotate180Override(false);
-                      return next;
-                    })
+                    setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))
                   }
                   title="Ganti kamera depan / belakang"
                   aria-label="Ganti kamera depan atau belakang"
                 >
                   <SwitchCamera size={17} aria-hidden="true" />
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           {/* Bottom Floating Shutter / Action HUD */}
