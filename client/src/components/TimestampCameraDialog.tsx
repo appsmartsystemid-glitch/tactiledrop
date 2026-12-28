@@ -229,6 +229,7 @@ export function TimestampCameraDialog({
   const [liveTick, setLiveTick] = useState(() => Date.now());
 
   const isNative = useMemo(() => isCapacitorNative(), []);
+  const [orientationReady, setOrientationReady] = useState(!isNative);
   const effectiveRotationCW: RelativeRotationCW = viewportLandscapeCompact
     ? 0
     : relativeRotationCW;
@@ -393,7 +394,10 @@ export function TimestampCameraDialog({
 
   // Follow device movement between Portrait and Landscape (both auto-rotate ON and OFF)
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setOrientationReady(!isNative);
+      return;
+    }
 
     const updateViewportLayout = () => {
       setViewportLandscapeCompact(isCompactLandscapeViewport());
@@ -405,12 +409,19 @@ export function TimestampCameraDialog({
     let stopOrientation: (() => void) | null = null;
     let active = true;
     if (isNative) {
+      setOrientationReady(false);
       void watchNativeOrientation((rot) => {
         if (active) setRelativeRotationCW(rot);
-      }).then((unsub) => {
-        if (active) stopOrientation = unsub;
-        else unsub();
-      });
+      })
+        .then((unsub) => {
+          if (active) stopOrientation = unsub;
+          else unsub();
+        })
+        .finally(() => {
+          if (active) setOrientationReady(true);
+        });
+    } else {
+      setOrientationReady(true);
     }
 
     return () => {
@@ -466,6 +477,9 @@ export function TimestampCameraDialog({
       if (!open) {
         setCameraState('idle');
       }
+      return;
+    }
+    if (!orientationReady) {
       return;
     }
 
@@ -552,6 +566,7 @@ export function TimestampCameraDialog({
     };
   }, [
     open,
+    orientationReady,
     capturedSource,
     facingMode,
     cameraRetryTick,
@@ -722,8 +737,11 @@ export function TimestampCameraDialog({
     const video = videoRef.current;
     if (!video || video.readyState < 2 || video.videoWidth === 0) return;
 
+    // Keep front camera live preview mirrored like a mirror, while captured/saved
+    // photos remain un-mirrored so text and subjects appear normally.
+    const captureMirror = facingMode === 'user' ? false : mirrorCamera;
     const rawCanvas = document.createElement('canvas');
-    const oriented = drawOrientedVideoFrame(rawCanvas, video, rotationRef.current, mirrorCamera);
+    const oriented = drawOrientedVideoFrame(rawCanvas, video, rotationRef.current, captureMirror);
 
     setIsEditingFromHistory(false);
     setConfig((prev) => (prev.clockMode === 'live' ? prev : { ...prev, clockMode: 'live' }));
@@ -1286,7 +1304,11 @@ export function TimestampCameraDialog({
                   className={`ts-hud-btn ${mirrorCamera ? 'active' : ''}`}
                   aria-pressed={mirrorCamera}
                   onClick={() => setMirrorCamera((v) => !v)}
-                  title="Balik cermin horizontal"
+                  title={
+                    facingMode === 'user'
+                      ? 'Balik cermin pratinjau (hasil foto tetap normal)'
+                      : 'Balik cermin horizontal'
+                  }
                   aria-label="Balik cermin horizontal"
                 >
                   <FlipHorizontal2 size={17} aria-hidden="true" />

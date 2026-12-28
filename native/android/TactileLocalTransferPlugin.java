@@ -1,12 +1,14 @@
 package id.tactiledrop.app;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.database.Cursor;
@@ -27,7 +29,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
-import android.provider.Settings;
 import android.util.Base64;
 import android.util.Size;
 import android.view.OrientationEventListener;
@@ -138,6 +139,7 @@ public class TactileLocalTransferPlugin extends Plugin {
     private DisplayManager.DisplayListener displayListener = null;
     private volatile int lastPhysicalUprightCW = 0;
     private volatile int lastEmittedRelativeCW = -1;
+    private Integer savedRequestedOrientation = null;
 
     private static class PendingShareStream {
         final InputStream input;
@@ -1152,10 +1154,36 @@ public class TactileLocalTransferPlugin extends Plugin {
 
         Handler mainHandler = new Handler(Looper.getMainLooper());
         mainHandler.post(() -> {
-            stopOrientationWatchInternal();
+            stopOrientationWatchInternal(false);
             lastEmittedRelativeCW = -1;
+
             int initialScreenCW = getScreenRotationCW();
             lastPhysicalUprightCW = initialScreenCW;
+
+            // Lock Activity to portrait while camera is open so Android WebView's
+            // VideoCaptureCamera2 stays in Surface.ROTATION_0 (prevents front camera 180-deg
+            // upside-down bug in landscape). Virtual rotation handles portrait & landscape UI.
+            Activity activity = getActivity();
+            if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+                if (savedRequestedOrientation == null) {
+                    savedRequestedOrientation = activity.getRequestedOrientation();
+                }
+                activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            }
+
+            final AtomicBoolean callResolved = new AtomicBoolean(false);
+            final Runnable resolveOrientationCall = () -> {
+                if (callResolved.compareAndSet(false, true)) {
+                    int screenCW = getScreenRotationCW();
+                    int relCW = computeRelativeRotationCW(screenCW, lastPhysicalUprightCW);
+                    lastEmittedRelativeCW = relCW;
+                    JSObject res = new JSObject();
+                    res.put("relativeRotationCW", relCW);
+                    res.put("physicalRotationCW", lastPhysicalUprightCW);
+                    res.put("screenRotationCW", screenCW);
+                    call.resolve(res);
+                }
+            };
 
             orientationListener = new OrientationEventListener(ctx, SensorManager.SENSOR_DELAY_UI) {
                 @Override
@@ -1192,38 +1220,38 @@ public class TactileLocalTransferPlugin extends Plugin {
                     public void onDisplayChanged(int displayId) {
                         mainHandler.postDelayed(() -> {
                             int updatedScreenCW = getScreenRotationCW();
-                            if (isAutoRotateEnabled(ctx) || updatedScreenCW != 0) {
+                            if (updatedScreenCW != 0) {
                                 lastPhysicalUprightCW = updatedScreenCW;
                             }
                             emitOrientationIfChanged();
+                            if (updatedScreenCW == 0) {
+                                resolveOrientationCall.run();
+                            }
                         }, 60L);
                     }
                 };
                 dm.registerDisplayListener(displayListener, mainHandler);
             }
 
-            int screenCW = getScreenRotationCW();
-            int relCW = computeRelativeRotationCW(ctx, screenCW, lastPhysicalUprightCW);
-            lastEmittedRelativeCW = relCW;
-
-            JSObject res = new JSObject();
-            res.put("relativeRotationCW", relCW);
-            res.put("physicalRotationCW", lastPhysicalUprightCW);
-            res.put("screenRotationCW", screenCW);
-            call.resolve(res);
+            if (initialScreenCW == 0) {
+                resolveOrientationCall.run();
+            } else {
+                // Wait briefly for portrait lock transition to complete before WebView starts camera
+                mainHandler.postDelayed(resolveOrientationCall, 350L);
+            }
         });
     }
 
     @PluginMethod
     public void stopOrientationWatch(PluginCall call) {
         Handler mainHandler = new Handler(Looper.getMainLooper());
-        mainHandler.post(this::stopOrientationWatchInternal);
+        mainHandler.post(() -> stopOrientationWatchInternal(true));
         JSObject res = new JSObject();
         res.put("stopped", true);
         call.resolve(res);
     }
 
-    private void stopOrientationWatchInternal() {
+    private void stopOrientationWatchInternal(boolean restoreActivityOrientation) {
         try {
             if (orientationListener != null) {
                 orientationListener.disable();
@@ -1239,6 +1267,17 @@ public class TactileLocalTransferPlugin extends Plugin {
             }
         } catch (Exception ignored) {}
         lastEmittedRelativeCW = -1;
+
+        if (restoreActivityOrientation && savedRequestedOrientation != null) {
+            int prevOrientation = savedRequestedOrientation;
+            savedRequestedOrientation = null;
+            try {
+                Activity activity = getActivity();
+                if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+                    activity.setRequestedOrientation(prevOrientation);
+                }
+            } catch (Exception ignored) {}
+        }
     }
 
     private int getScreenRotationCW() {
@@ -1258,32 +1297,17 @@ public class TactileLocalTransferPlugin extends Plugin {
         return 0;
     }
 
-    private boolean isAutoRotateEnabled(Context ctx) {
-        if (ctx == null) return false;
-        try {
-            return Settings.System.getInt(
-                ctx.getContentResolver(),
-                Settings.System.ACCELEROMETER_ROTATION,
-                0
-            ) == 1;
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private int computeRelativeRotationCW(Context ctx, int screenCW, int physicalUprightCW) {
-        // When system auto-rotate is active or the display itself is already rotated,
-        // Android handles orientation natively so virtual rotation stays 0 to prevent double/inverted rotation.
-        if (isAutoRotateEnabled(ctx) || screenCW != 0) {
+    private int computeRelativeRotationCW(int screenCW, int physicalUprightCW) {
+        // Only skip virtual rotation when the OS display itself is rotated (e.g. tablet/split-screen).
+        if (screenCW != 0) {
             return 0;
         }
         return (physicalUprightCW - screenCW + 360) % 360;
     }
 
     private void emitOrientationIfChanged() {
-        Context ctx = getContext();
         int screenCW = getScreenRotationCW();
-        int relCW = computeRelativeRotationCW(ctx, screenCW, lastPhysicalUprightCW);
+        int relCW = computeRelativeRotationCW(screenCW, lastPhysicalUprightCW);
         if (relCW != lastEmittedRelativeCW) {
             lastEmittedRelativeCW = relCW;
             JSObject payload = new JSObject();
@@ -1575,7 +1599,7 @@ public class TactileLocalTransferPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        stopOrientationWatchInternal();
+        stopOrientationWatchInternal(true);
         shutdownServer();
         super.handleOnDestroy();
     }
