@@ -8,6 +8,7 @@ import {
   Compass,
   Download,
   FlipHorizontal2,
+  FlipVertical2,
   Grid3x3,
   ImagePlus,
   Map as MapIcon,
@@ -151,7 +152,8 @@ function drawOrientedVideoFrame(
   targetCanvas: HTMLCanvasElement,
   video: HTMLVideoElement,
   rotationCW: RelativeRotationCW,
-  mirrorHorizontal: boolean
+  mirrorHorizontal: boolean,
+  rotate180 = false
 ): { width: number; height: number } {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
@@ -168,13 +170,27 @@ function drawOrientedVideoFrame(
     if (mirrorHorizontal) {
       ctx.scale(-1, 1);
     }
-    if (rotationCW !== 0) {
-      ctx.rotate((-rotationCW * Math.PI) / 180);
+    const effectiveDeg = rotate180 ? -rotationCW + 180 : -rotationCW;
+    if (effectiveDeg !== 0) {
+      ctx.rotate((effectiveDeg * Math.PI) / 180);
     }
     ctx.drawImage(video, -vw / 2, -vh / 2, vw, vh);
     ctx.restore();
   }
   return oriented;
+}
+
+function shouldFlipCamera180(
+  isNative: boolean,
+  facingMode: 'environment' | 'user',
+  rotationCW: RelativeRotationCW,
+  manualOverride: boolean
+): boolean {
+  // On Android WebView, front camera video orientation in landscape (90/270) is 180 deg inverted
+  // relative to rear camera when rotating portrait frames to landscape.
+  const autoFrontLandscapeFlip =
+    isNative && facingMode === 'user' && (rotationCW === 90 || rotationCW === 270);
+  return autoFrontLandscapeFlip !== manualOverride;
 }
 
 function isCompactLandscapeViewport(): boolean {
@@ -209,6 +225,7 @@ export function TimestampCameraDialog({
   const [activeTab, setActiveTab] = useState<StudioTab>('location');
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('user');
   const [mirrorCamera, setMirrorCamera] = useState(true);
+  const [rotate180Override, setRotate180Override] = useState(false);
   const [relativeRotationCW, setRelativeRotationCW] = useState<RelativeRotationCW>(0);
   const [viewportLandscapeCompact, setViewportLandscapeCompact] = useState<boolean>(() =>
     isCompactLandscapeViewport()
@@ -238,8 +255,12 @@ export function TimestampCameraDialog({
 
   const configRef = useRef(config);
   configRef.current = config;
+  const facingModeRef = useRef(facingMode);
+  facingModeRef.current = facingMode;
   const mirrorRef = useRef(mirrorCamera);
   mirrorRef.current = mirrorCamera;
+  const rotate180OverrideRef = useRef(rotate180Override);
+  rotate180OverrideRef.current = rotate180Override;
   const rotationRef = useRef<RelativeRotationCW>(effectiveRotationCW);
   rotationRef.current = effectiveRotationCW;
   const miniMapRef = useRef<HTMLCanvasElement | null>(miniMapCanvas);
@@ -364,6 +385,7 @@ export function TimestampCameraDialog({
       setRelativeRotationCW(0);
       setFacingMode('user');
       setMirrorCamera(true);
+      setRotate180Override(false);
       setIsEditingFromHistory(false);
       orientedCanvasRef.current = null;
       restoreLiveConfigIfEditing();
@@ -631,17 +653,29 @@ export function TimestampCameraDialog({
         const vh = video.videoHeight;
         const rot = rotationRef.current;
         const mirror = mirrorRef.current;
+        const flip180 = shouldFlipCamera180(
+          isNative,
+          facingModeRef.current,
+          rot,
+          rotate180OverrideRef.current
+        );
 
         let drawSource: CanvasImageSource = video;
         let effW = vw;
         let effH = vh;
         let mirrorInCover = mirror;
 
-        if (rot !== 0) {
+        if (rot !== 0 || flip180) {
           if (!orientedCanvasRef.current) {
             orientedCanvasRef.current = document.createElement('canvas');
           }
-          const oriented = drawOrientedVideoFrame(orientedCanvasRef.current, video, rot, mirror);
+          const oriented = drawOrientedVideoFrame(
+            orientedCanvasRef.current,
+            video,
+            rot,
+            mirror,
+            flip180
+          );
           drawSource = orientedCanvasRef.current;
           effW = oriented.width;
           effH = oriented.height;
@@ -740,8 +774,20 @@ export function TimestampCameraDialog({
     // Keep front camera live preview mirrored like a mirror, while captured/saved
     // photos remain un-mirrored so text and subjects appear normally.
     const captureMirror = facingMode === 'user' ? false : mirrorCamera;
+    const flip180 = shouldFlipCamera180(
+      isNative,
+      facingMode,
+      rotationRef.current,
+      rotate180Override
+    );
     const rawCanvas = document.createElement('canvas');
-    const oriented = drawOrientedVideoFrame(rawCanvas, video, rotationRef.current, captureMirror);
+    const oriented = drawOrientedVideoFrame(
+      rawCanvas,
+      video,
+      rotationRef.current,
+      captureMirror,
+      flip180
+    );
 
     setIsEditingFromHistory(false);
     setConfig((prev) => (prev.clockMode === 'live' ? prev : { ...prev, clockMode: 'live' }));
@@ -1315,11 +1361,22 @@ export function TimestampCameraDialog({
                 </button>
                 <button
                   type="button"
+                  className={`ts-hud-btn ${rotate180Override ? 'active' : ''}`}
+                  aria-pressed={rotate180Override}
+                  onClick={() => setRotate180Override((v) => !v)}
+                  title="Putar kamera 180 derajat"
+                  aria-label="Putar kamera 180 derajat"
+                >
+                  <FlipVertical2 size={17} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
                   className="ts-hud-btn"
                   onClick={() =>
                     setFacingMode((m) => {
                       const next = m === 'environment' ? 'user' : 'environment';
                       setMirrorCamera(next === 'user');
+                      setRotate180Override(false);
                       return next;
                     })
                   }
