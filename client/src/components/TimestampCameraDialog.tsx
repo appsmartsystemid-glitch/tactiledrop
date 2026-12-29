@@ -670,7 +670,8 @@ export function TimestampCameraDialog({
 
         const currentCfg = configRef.current;
         const fullDims = computeTargetDimensions(effW, effH, currentCfg);
-        const previewScale = Math.min(1, 1080 / Math.max(fullDims.width, fullDims.height));
+        const maxPreviewEdge = isNative ? 800 : 1080;
+        const previewScale = Math.min(1, maxPreviewEdge / Math.max(fullDims.width, fullDims.height));
         const pW = Math.max(160, Math.round(fullDims.width * previewScale));
         const pH = Math.max(160, Math.round(fullDims.height * previewScale));
 

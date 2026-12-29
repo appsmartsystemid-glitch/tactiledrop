@@ -16,15 +16,18 @@
 # debugging stack traces.
 #-keepattributes SourceFile,LineNumberTable
 
-# Keep Capacitor native bridge plugin and annotated methods in R8 release builds
+# Keep Capacitor native bridge plugin, permission/activity callbacks, and app classes in R8 release builds
 -keepattributes *Annotation*
 -keep @com.getcapacitor.annotation.CapacitorPlugin public class * extends com.getcapacitor.Plugin {
     public <methods>;
 }
--keepclassmembers class id.tactiledrop.app.TactileLocalTransferPlugin {
+-keepclassmembers class * extends com.getcapacitor.Plugin {
     @com.getcapacitor.PluginMethod public *;
+    @com.getcapacitor.annotation.PermissionCallback *;
+    @com.getcapacitor.annotation.ActivityCallback *;
 }
--keep class id.tactiledrop.app.MainActivity { *; }
+-keep class id.tactiledrop.app.** { *; }
+-keepclassmembers class id.tactiledrop.app.** { *; }
 
 # If you keep the line number information, uncomment this to
 # hide the original source file name.

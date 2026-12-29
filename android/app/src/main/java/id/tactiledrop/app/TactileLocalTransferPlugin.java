@@ -33,8 +33,8 @@ import android.util.Base64;
 import android.util.Size;
 import android.view.OrientationEventListener;
 import android.view.Surface;
+import android.view.View;
 import android.view.Window;
-import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import androidx.core.content.ContextCompat;
@@ -152,7 +152,6 @@ public class TactileLocalTransferPlugin extends Plugin {
     private volatile int lastPhysicalUprightCW = 0;
     private volatile int lastEmittedRelativeCW = -1;
     private Integer savedRequestedOrientation = null;
-    private Integer savedCutoutMode = null;
 
     private static class PendingShareStream {
         final InputStream input;
@@ -956,8 +955,8 @@ public class TactileLocalTransferPlugin extends Plugin {
                         }
                     }
                 }
-            } catch (Exception ignored) {
-                // Return available items safely
+            } catch (Throwable ignored) {
+                // Return available items safely (guard against MediaStore/OOM errors)
             }
 
             JSObject res = new JSObject();
@@ -1301,34 +1300,35 @@ public class TactileLocalTransferPlugin extends Plugin {
         try {
             Window window = activity.getWindow();
             if (window == null) return;
-            WindowCompat.setDecorFitsSystemWindows(window, !enabled);
-            WindowInsetsControllerCompat controller =
-                WindowCompat.getInsetsController(window, window.getDecorView());
-            if (controller != null) {
-                if (enabled) {
-                    controller.setSystemBarsBehavior(
-                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    );
-                    controller.hide(WindowInsetsCompat.Type.systemBars());
-                } else {
-                    controller.show(WindowInsetsCompat.Type.systemBars());
-                }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                WindowManager.LayoutParams lp = window.getAttributes();
-                if (enabled) {
-                    if (savedCutoutMode == null) {
-                        savedCutoutMode = lp.layoutInDisplayCutoutMode;
+            View decor = window.getDecorView();
+            if (decor == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsControllerCompat controller =
+                    WindowCompat.getInsetsController(window, decor);
+                if (controller != null) {
+                    if (enabled) {
+                        controller.setSystemBarsBehavior(
+                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        );
+                        controller.hide(WindowInsetsCompat.Type.systemBars());
+                    } else {
+                        controller.show(WindowInsetsCompat.Type.systemBars());
                     }
-                    lp.layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-                } else if (savedCutoutMode != null) {
-                    lp.layoutInDisplayCutoutMode = savedCutoutMode;
-                    savedCutoutMode = null;
                 }
-                window.setAttributes(lp);
+            } else {
+                @SuppressWarnings("deprecation")
+                int flags = enabled
+                    ? (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+                    : View.SYSTEM_UI_FLAG_VISIBLE;
+                //noinspection deprecation
+                decor.setSystemUiVisibility(flags);
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
     }
 
     private int getScreenRotationCW() {
@@ -1425,7 +1425,7 @@ public class TactileLocalTransferPlugin extends Plugin {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             bmp.compress(Bitmap.CompressFormat.JPEG, 76, baos);
             return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             return null;
         } finally {
             if (bmp != null && !bmp.isRecycled()) bmp.recycle();
@@ -1445,7 +1445,7 @@ public class TactileLocalTransferPlugin extends Plugin {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             bmp.compress(Bitmap.CompressFormat.JPEG, 76, baos);
             return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             return null;
         } finally {
             if (bmp != null && !bmp.isRecycled()) bmp.recycle();
@@ -1474,7 +1474,7 @@ public class TactileLocalTransferPlugin extends Plugin {
     }
 
     @PermissionCallback
-    private void locationPermissionCallback(PluginCall call) {
+    public void locationPermissionCallback(PluginCall call) {
         if (getPermissionState("location") == PermissionState.GRANTED) {
             resolveNativeLocation(call);
         } else {
