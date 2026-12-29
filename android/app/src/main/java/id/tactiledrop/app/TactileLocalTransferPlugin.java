@@ -33,10 +33,15 @@ import android.util.Base64;
 import android.util.Size;
 import android.view.OrientationEventListener;
 import android.view.Surface;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -65,10 +70,12 @@ import java.net.MulticastSocket;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -90,6 +97,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -115,6 +124,9 @@ public class TactileLocalTransferPlugin extends Plugin {
     private final String deviceId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
     private String deviceName = Build.MODEL != null ? Build.MODEL : "Android HayyanDrop";
     private int listenPort = 4747;
+    private volatile boolean requirePin = false;
+    private final String pairingPin = generateSixDigitPin();
+    private final byte[] sessionSecret = generateRandomSecret();
     private static final int DISCOVERY_PORT = 4748;
     private static final String MULTICAST_GROUP = "239.255.47.47";
     private static final Pattern SAFE_URL_PATTERN = Pattern.compile("https?://[^\\s<>\"'\\]\\)]+");
@@ -140,6 +152,7 @@ public class TactileLocalTransferPlugin extends Plugin {
     private volatile int lastPhysicalUprightCW = 0;
     private volatile int lastEmittedRelativeCW = -1;
     private Integer savedRequestedOrientation = null;
+    private Integer savedCutoutMode = null;
 
     private static class PendingShareStream {
         final InputStream input;
@@ -1169,6 +1182,7 @@ public class TactileLocalTransferPlugin extends Plugin {
                     savedRequestedOrientation = activity.getRequestedOrientation();
                 }
                 activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                applyImmersiveSystemBars(activity, true);
             }
 
             final AtomicBoolean callResolved = new AtomicBoolean(false);
@@ -1268,16 +1282,53 @@ public class TactileLocalTransferPlugin extends Plugin {
         } catch (Exception ignored) {}
         lastEmittedRelativeCW = -1;
 
-        if (restoreActivityOrientation && savedRequestedOrientation != null) {
-            int prevOrientation = savedRequestedOrientation;
-            savedRequestedOrientation = null;
+        if (restoreActivityOrientation) {
             try {
                 Activity activity = getActivity();
                 if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
-                    activity.setRequestedOrientation(prevOrientation);
+                    applyImmersiveSystemBars(activity, false);
+                    if (savedRequestedOrientation != null) {
+                        int prevOrientation = savedRequestedOrientation;
+                        savedRequestedOrientation = null;
+                        activity.setRequestedOrientation(prevOrientation);
+                    }
                 }
             } catch (Exception ignored) {}
         }
+    }
+
+    private void applyImmersiveSystemBars(Activity activity, boolean enabled) {
+        try {
+            Window window = activity.getWindow();
+            if (window == null) return;
+            WindowCompat.setDecorFitsSystemWindows(window, !enabled);
+            WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(window, window.getDecorView());
+            if (controller != null) {
+                if (enabled) {
+                    controller.setSystemBarsBehavior(
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    );
+                    controller.hide(WindowInsetsCompat.Type.systemBars());
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars());
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WindowManager.LayoutParams lp = window.getAttributes();
+                if (enabled) {
+                    if (savedCutoutMode == null) {
+                        savedCutoutMode = lp.layoutInDisplayCutoutMode;
+                    }
+                    lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                } else if (savedCutoutMode != null) {
+                    lp.layoutInDisplayCutoutMode = savedCutoutMode;
+                    savedCutoutMode = null;
+                }
+                window.setAttributes(lp);
+            }
+        } catch (Exception ignored) {}
     }
 
     private int getScreenRotationCW() {
@@ -1760,7 +1811,7 @@ public class TactileLocalTransferPlugin extends Plugin {
             }
 
             if ("OPTIONS".equals(method)) {
-                sendCorsEmpty(output);
+                sendCorsEmpty(output, headers);
                 return;
             }
 
@@ -1772,6 +1823,7 @@ public class TactileLocalTransferPlugin extends Plugin {
             InetAddress remoteAddr = s.getInetAddress();
             boolean isLoopback = remoteAddr != null && remoteAddr.isLoopbackAddress();
             String remoteIp = remoteAddr != null ? remoteAddr.getHostAddress() : "lan";
+            boolean authorized = isAuthorizedRequest(isLoopback, headers, queryString);
 
             if ("GET".equals(method) && "/api/info".equals(pathOnly)) {
                 registerWebPeerIfRemote(isLoopback, remoteIp, queryString);
@@ -1781,6 +1833,7 @@ public class TactileLocalTransferPlugin extends Plugin {
                 List<LanEntry> lanList = getLanAddressEntries();
                 String primaryIp = lanList.isEmpty() ? "127.0.0.1" : lanList.get(0).address;
                 String primaryUrl = "http://" + primaryIp + ":" + listenPort;
+                String primaryJoinUrl = requirePin ? (primaryUrl + "/?pin=" + pairingPin) : primaryUrl;
 
                 JSONArray lanArray = new JSONArray();
                 for (LanEntry entry : lanList) {
@@ -1788,7 +1841,7 @@ public class TactileLocalTransferPlugin extends Plugin {
                     obj.put("address", entry.address);
                     obj.put("interfaceName", entry.interfaceName);
                     obj.put("url", entry.url);
-                    obj.put("joinUrl", entry.url);
+                    obj.put("joinUrl", requirePin ? (entry.url + "/?pin=" + pairingPin) : entry.url);
                     lanArray.put(obj);
                 }
 
@@ -1799,35 +1852,103 @@ public class TactileLocalTransferPlugin extends Plugin {
                 payload.put("port", listenPort);
                 payload.put("isHost", isLoopback);
                 payload.put("supportsWebSocket", false);
-                payload.put("requirePin", false);
-                payload.put("authorized", true);
+                payload.put("requirePin", requirePin);
+                payload.put("authorized", authorized);
+                if (isLoopback) {
+                    payload.put("pairingPin", pairingPin);
+                }
                 payload.put("askBeforeReceive", false);
                 payload.put("maxFileSizeMb", 4096);
-                payload.put("primaryJoinUrl", primaryUrl);
+                payload.put("primaryJoinUrl", primaryJoinUrl);
                 payload.put("lanAddresses", lanArray);
                 payload.put("radarPeers", new JSONArray(discoveredPeers.values()));
                 payload.put("webPeers", new JSONArray(webPeers.values()));
 
-                synchronized (receivedFilesList) {
-                    payload.put("files", new JSONArray(receivedFilesList));
+                if (authorized) {
+                    synchronized (receivedFilesList) {
+                        payload.put("files", new JSONArray(receivedFilesList));
+                    }
+                    synchronized (textClips) {
+                        payload.put("textClips", new JSONArray(textClips));
+                    }
+                } else {
+                    payload.put("files", new JSONArray());
+                    payload.put("textClips", new JSONArray());
                 }
-                synchronized (textClips) {
-                    payload.put("textClips", new JSONArray(textClips));
-                }
-                sendJson(output, 200, payload.toString());
-            } else if ("POST".equals(method) && "/api/transfer/request".equals(pathOnly)) {
-                sendJson(output, 200, "{\"approvalRequired\":false,\"accepted\":true,\"approvalId\":\"auto\"}");
-            } else if ("POST".equals(method) && "/api/text".equals(pathOnly)) {
+                sendJson(output, 200, payload.toString(), headers);
+            } else if ("POST".equals(method) && "/api/pair/verify".equals(pathOnly)) {
                 int len = parseIntSafe(headers.get("content-length"), 0);
-                if (len <= 0 || len > 120_000) {
-                    sendJson(output, 400, "{\"error\":\"Teks tidak valid\"}");
+                if (len <= 0 || len > 4096) {
+                    sendJson(output, 400, "{\"error\":\"Format PIN tidak valid.\"}", headers);
                     return;
                 }
                 byte[] bodyBytes = readExact(input, len);
                 JSONObject bodyJson = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
-                String rawText = bodyJson.optString("text", "").trim();
+                String providedPin = bodyJson.optString("pin", "").trim();
+                boolean pinMatch = !requirePin || MessageDigest.isEqual(
+                    providedPin.getBytes(StandardCharsets.UTF_8),
+                    pairingPin.getBytes(StandardCharsets.UTF_8)
+                );
+                if (!pinMatch) {
+                    sendJson(output, 401, "{\"error\":\"PIN pairing salah.\"}", headers);
+                    return;
+                }
+                String clientId = UUID.randomUUID().toString();
+                String token = signSessionToken(clientId);
+                JSONObject resp = new JSONObject();
+                resp.put("authorized", true);
+                resp.put("clientId", clientId);
+                resp.put("token", token);
+                resp.put("deviceName", deviceName);
+                sendJson(output, 200, resp.toString(), headers);
+            } else if ("PATCH".equals(method) && "/api/settings".equals(pathOnly)) {
+                if (!isLoopback) {
+                    sendJson(output, 403, "{\"error\":\"Hanya perangkat host yang bisa mengubah pengaturan.\"}", headers);
+                    return;
+                }
+                int len = parseIntSafe(headers.get("content-length"), 0);
+                if (len <= 0 || len > 8192) {
+                    sendJson(output, 400, "{\"error\":\"Pengaturan tidak valid.\"}", headers);
+                    return;
+                }
+                byte[] bodyBytes = readExact(input, len);
+                JSONObject bodyJson = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
+                if (bodyJson.has("requirePin")) {
+                    requirePin = bodyJson.optBoolean("requirePin", requirePin);
+                }
+                if (bodyJson.has("deviceName")) {
+                    String nextName = trimSafe(bodyJson.optString("deviceName", ""), 64);
+                    if (!nextName.isEmpty()) deviceName = nextName;
+                }
+                JSONObject resp = new JSONObject();
+                resp.put("requirePin", requirePin);
+                resp.put("askBeforeReceive", false);
+                resp.put("deviceName", deviceName);
+                sendJson(output, 200, resp.toString(), headers);
+            } else if ("POST".equals(method) && "/api/transfer/request".equals(pathOnly)) {
+                if (!authorized) {
+                    sendJson(output, 401, "{\"error\":\"Masukkan PIN pairing terlebih dahulu.\"}", headers);
+                    return;
+                }
+                sendJson(output, 200, "{\"approvalRequired\":false,\"accepted\":true,\"approvalId\":\"auto\"}", headers);
+            } else if ("POST".equals(method) && "/api/text".equals(pathOnly)) {
+                if (!authorized) {
+                    sendJson(output, 401, "{\"error\":\"Masukkan PIN pairing terlebih dahulu.\"}", headers);
+                    return;
+                }
+                int len = parseIntSafe(headers.get("content-length"), 0);
+                if (len <= 0 || len > 120_000) {
+                    sendJson(output, 400, "{\"error\":\"Teks tidak valid\"}", headers);
+                    return;
+                }
+                byte[] bodyBytes = readExact(input, len);
+                JSONObject bodyJson = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
+                String rawText = trimSafe(
+                    bodyJson.optString("text", "").replace("\u0000", "").replace("\r\n", "\n"),
+                    MAX_SHARE_TEXT_CHARS
+                );
                 if (rawText.isEmpty()) {
-                    sendJson(output, 400, "{\"error\":\"Teks kosong\"}");
+                    sendJson(output, 400, "{\"error\":\"Teks kosong\"}", headers);
                     return;
                 }
 
@@ -1846,8 +1967,12 @@ public class TactileLocalTransferPlugin extends Plugin {
                     textClips.add(0, clip);
                     if (textClips.size() > 50) textClips.remove(textClips.size() - 1);
                 }
-                sendJson(output, 200, new JSONObject().put("clip", clip).toString());
+                sendJson(output, 200, new JSONObject().put("clip", clip).toString(), headers);
             } else if ("DELETE".equals(method) && pathOnly.startsWith("/api/text/")) {
+                if (!authorized) {
+                    sendJson(output, 401, "{\"error\":\"Tidak diizinkan.\"}", headers);
+                    return;
+                }
                 String id = pathOnly.substring("/api/text/".length());
                 boolean removed = false;
                 synchronized (textClips) {
@@ -1861,17 +1986,22 @@ public class TactileLocalTransferPlugin extends Plugin {
                     }
                 }
                 if (removed) {
-                    sendJson(output, 200, "{\"removed\":true}");
+                    sendJson(output, 200, "{\"removed\":true}", headers);
                 } else {
-                    sendJson(output, 404, "{\"error\":\"Teks tidak ditemukan\"}");
+                    sendJson(output, 404, "{\"error\":\"Teks tidak ditemukan\"}", headers);
                 }
             } else if ("POST".equals(method) && "/api/upload".equals(pathOnly)) {
+                if (!authorized) {
+                    sendJson(output, 401, "{\"error\":\"Masukkan PIN pairing terlebih dahulu.\"}", headers);
+                    return;
+                }
                 String rawContentType = headers.get("content-type");
                 String contentType = rawContentType != null ? rawContentType : "";
                 String boundary = extractBoundary(contentType);
+                boolean isChunked = "chunked".equalsIgnoreCase(headers.get("transfer-encoding"));
                 long contentLength = parseLongSafe(headers.get("content-length"), -1L);
-                if (boundary.isEmpty() || contentLength <= 0) {
-                    sendJson(output, 400, "{\"error\":\"Format upload multipart tidak valid.\"}");
+                if (boundary.isEmpty() || (!isChunked && contentLength <= 0)) {
+                    sendJson(output, 400, "{\"error\":\"Format upload multipart tidak valid.\"}", headers);
                     return;
                 }
                 String senderName = parseQueryParam(queryString, "senderName");
@@ -1881,9 +2011,14 @@ public class TactileLocalTransferPlugin extends Plugin {
                 String targetPeerId = parseQueryParam(queryString, "targetPeerId");
                 String targetPeerName = parseQueryParam(queryString, "targetPeerName");
 
+                BufferedInputStream uploadStream = isChunked
+                    ? new BufferedInputStream(new HttpChunkedInputStream(input), 65536)
+                    : input;
+                long streamLimit = isChunked ? Long.MAX_VALUE : contentLength;
+
                 JSONArray uploaded = streamMultipartFiles(
-                    input,
-                    contentLength,
+                    uploadStream,
+                    streamLimit,
                     boundary,
                     senderName,
                     senderId,
@@ -1892,11 +2027,15 @@ public class TactileLocalTransferPlugin extends Plugin {
                     isLoopback
                 );
                 if (uploaded.length() == 0) {
-                    sendJson(output, 400, "{\"error\":\"Tidak ada file yang diterima.\"}");
+                    sendJson(output, 400, "{\"error\":\"Tidak ada file yang diterima.\"}", headers);
                     return;
                 }
-                sendJson(output, 200, new JSONObject().put("uploaded", uploaded).toString());
+                sendJson(output, 200, new JSONObject().put("uploaded", uploaded).toString(), headers);
             } else if ("DELETE".equals(method) && pathOnly.startsWith("/api/transfers/")) {
+                if (!authorized) {
+                    sendJson(output, 401, "{\"error\":\"Tidak diizinkan.\"}", headers);
+                    return;
+                }
                 String id = pathOnly.substring("/api/transfers/".length());
                 JSONObject removedItem = receivedFilesMap.remove(id);
                 if (removedItem != null) {
@@ -1914,20 +2053,25 @@ public class TactileLocalTransferPlugin extends Plugin {
                             try { new File(diskPath).delete(); } catch (Exception ignored) {}
                         }
                     }
-                    sendJson(output, 200, "{\"removed\":true}");
+                    sendJson(output, 200, "{\"removed\":true}", headers);
                 } else {
-                    sendJson(output, 404, "{\"error\":\"Item tidak ditemukan\"}");
+                    sendJson(output, 404, "{\"error\":\"Item tidak ditemukan\"}", headers);
                 }
             } else if ("GET".equals(method) && pathOnly.startsWith("/api/files/") && pathOnly.endsWith("/download")) {
+                if (!authorized) {
+                    sendJson(output, 401, "{\"error\":\"PIN pairing diperlukan untuk mengunduh file.\"}", headers);
+                    return;
+                }
                 String id = pathOnly.substring("/api/files/".length(), pathOnly.length() - "/download".length());
                 JSONObject meta = receivedFilesMap.get(id);
                 if (meta == null) {
-                    sendJson(output, 404, "{\"error\":\"File tidak ditemukan\"}");
+                    sendJson(output, 404, "{\"error\":\"File tidak ditemukan\"}", headers);
                     return;
                 }
                 File file = new File(meta.optString("diskPath", ""));
-                if (!file.exists()) {
-                    sendJson(output, 404, "{\"error\":\"File sudah tidak tersedia\"}");
+                File baseDir = getPrivateDownloadDir().getCanonicalFile();
+                if (!file.exists() || !file.getCanonicalPath().startsWith(baseDir.getPath() + File.separator)) {
+                    sendJson(output, 404, "{\"error\":\"File sudah tidak tersedia\"}", headers);
                     return;
                 }
                 String fileName = meta.optString("name", "file");
@@ -1935,8 +2079,8 @@ public class TactileLocalTransferPlugin extends Plugin {
                 String encodedName = java.net.URLEncoder.encode(fileName, "UTF-8").replace("+", "%20");
                 String mime = meta.optString("mimeType", "application/octet-stream");
                 String header = "HTTP/1.1 200 OK\r\n"
-                    + "Access-Control-Allow-Origin: *\r\n"
-                    + "Access-Control-Allow-Private-Network: true\r\n"
+                    + buildCorsHeaders(headers)
+                    + "X-Content-Type-Options: nosniff\r\n"
                     + "Content-Disposition: attachment; filename=\"" + safeHeaderName + "\"; filename*=UTF-8''" + encodedName + "\r\n"
                     + "Content-Length: " + file.length() + "\r\n"
                     + "Content-Type: " + mime + "\r\n"
@@ -1951,21 +2095,21 @@ public class TactileLocalTransferPlugin extends Plugin {
                 }
                 output.flush();
             } else if ("GET".equals(method) && !pathOnly.startsWith("/api/") && !"/ws".equals(pathOnly)) {
-                serveWebAsset(output, pathOnly);
+                serveWebAsset(output, pathOnly, headers);
             } else {
-                sendJson(output, 404, "{\"error\":\"Endpoint tidak ditemukan\"}");
+                sendJson(output, 404, "{\"error\":\"Endpoint tidak ditemukan\"}", headers);
             }
         } catch (Exception err) {
             if (output != null) {
                 try {
                     String msg = err.getMessage() != null ? err.getMessage() : "Kesalahan server lokal HP.";
-                    sendJson(output, 500, new JSONObject().put("error", msg).toString());
+                    sendJson(output, 500, new JSONObject().put("error", msg).toString(), Collections.emptyMap());
                 } catch (Exception ignored) {}
             }
         }
     }
 
-    private void serveWebAsset(BufferedOutputStream output, String pathOnly) throws IOException {
+    private void serveWebAsset(BufferedOutputStream output, String pathOnly, Map<String, String> headers) throws IOException {
         AssetManager assets = getContext().getAssets();
         String rel = pathOnly == null ? "" : pathOnly.replace('\\', '/');
         while (rel.startsWith("/")) rel = rel.substring(1);
@@ -1989,7 +2133,7 @@ public class TactileLocalTransferPlugin extends Plugin {
         }
 
         if (assetStream == null) {
-            sendJson(output, 404, "{\"error\":\"Aset UI tidak ditemukan\"}");
+            sendJson(output, 404, "{\"error\":\"Aset UI tidak ditemukan\"}", headers);
             return;
         }
 
@@ -2003,8 +2147,8 @@ public class TactileLocalTransferPlugin extends Plugin {
             byte[] body = baos.toByteArray();
             String mime = guessWebAssetMimeType(resolvedRel);
             String header = "HTTP/1.1 200 OK\r\n"
-                + "Access-Control-Allow-Origin: *\r\n"
-                + "Access-Control-Allow-Private-Network: true\r\n"
+                + buildCorsHeaders(headers)
+                + "X-Content-Type-Options: nosniff\r\n"
                 + "Content-Type: " + mime + "\r\n"
                 + "Content-Length: " + body.length + "\r\n"
                 + "Connection: close\r\n\r\n";
@@ -2158,12 +2302,20 @@ public class TactileLocalTransferPlugin extends Plugin {
 
             String filename = extractFilename(partHeaders.toString());
             if (filename == null) {
-                remaining = copyPartUntilBoundary(input, remaining, fullBodyBoundary, null);
+                PartCopyResult skipRes = copyPartUntilBoundary(input, remaining, fullBodyBoundary, null);
+                remaining = skipRes.remaining;
+                if (!skipRes.boundaryFound) break;
             } else {
                 String cleanName = sanitizeFilename(filename);
                 File destFile = resolveUniqueFile(privateDir, cleanName);
+                PartCopyResult copyRes;
                 try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(destFile), 65536)) {
-                    remaining = copyPartUntilBoundary(input, remaining, fullBodyBoundary, bos);
+                    copyRes = copyPartUntilBoundary(input, remaining, fullBodyBoundary, bos);
+                }
+                remaining = copyRes.remaining;
+                if (!copyRes.boundaryFound) {
+                    try { destFile.delete(); } catch (Exception ignored) {}
+                    throw new IOException("Upload terputus sebelum file selesai diterima.");
                 }
 
                 String mimeType = guessMimeType(destFile.getName());
@@ -2209,41 +2361,55 @@ public class TactileLocalTransferPlugin extends Plugin {
         return result;
     }
 
-    private long copyPartUntilBoundary(
+    private static class PartCopyResult {
+        final long remaining;
+        final boolean boundaryFound;
+
+        PartCopyResult(long remaining, boolean boundaryFound) {
+            this.remaining = remaining;
+            this.boundaryFound = boundaryFound;
+        }
+    }
+
+    private PartCopyResult copyPartUntilBoundary(
         BufferedInputStream input,
         long remaining,
         byte[] boundary,
         OutputStream out
     ) throws IOException {
-        byte[] tail = new byte[boundary.length];
-        int tailLen = 0;
+        byte[] ring = new byte[boundary.length];
+        int filled = 0;
+        int head = 0;
 
         while (remaining > 0) {
             int b = input.read();
             if (b == -1) break;
             remaining--;
 
-            if (tailLen < boundary.length) {
-                tail[tailLen++] = (byte) b;
+            if (filled < boundary.length) {
+                ring[filled++] = (byte) b;
             } else {
-                if (out != null) out.write(tail[0] & 0xFF);
-                System.arraycopy(tail, 1, tail, 0, boundary.length - 1);
-                tail[boundary.length - 1] = (byte) b;
+                if (out != null) out.write(ring[head] & 0xFF);
+                ring[head] = (byte) b;
+                head = (head + 1) % boundary.length;
             }
 
-            if (tailLen == boundary.length && matches(tail, boundary)) {
-                return remaining;
+            if (filled == boundary.length && matchesRing(ring, head, boundary)) {
+                return new PartCopyResult(remaining, true);
             }
         }
-        if (out != null && tailLen > 0) {
-            out.write(tail, 0, tailLen);
+        if (out != null && filled > 0) {
+            for (int i = 0; i < filled; i++) {
+                out.write(ring[(head + i) % boundary.length] & 0xFF);
+            }
         }
-        return remaining;
+        return new PartCopyResult(remaining, false);
     }
 
-    private boolean matches(byte[] a, byte[] b) {
-        for (int i = 0; i < b.length; i++) {
-            if (a[i] != b[i]) return false;
+    private boolean matchesRing(byte[] ring, int head, byte[] boundary) {
+        int len = boundary.length;
+        for (int i = 0; i < len; i++) {
+            if (ring[(head + i) % len] != boundary[i]) return false;
         }
         return true;
     }
@@ -2346,13 +2512,14 @@ public class TactileLocalTransferPlugin extends Plugin {
     private JSObject buildStatusObject() {
         List<LanEntry> entries = getLanAddressEntries();
         String ip = entries.isEmpty() ? "127.0.0.1" : entries.get(0).address;
+        String base = "http://" + ip + ":" + listenPort;
         JSObject obj = new JSObject();
         obj.put("running", running.get());
         obj.put("port", listenPort);
         obj.put("deviceName", deviceName);
         obj.put("localIp", ip);
-        obj.put("joinUrl", "http://" + ip + ":" + listenPort);
-        obj.put("pairingPin", "");
+        obj.put("joinUrl", requirePin ? (base + "/?pin=" + pairingPin) : base);
+        obj.put("pairingPin", requirePin ? pairingPin : "");
         return obj;
     }
 
@@ -2528,10 +2695,183 @@ public class TactileLocalTransferPlugin extends Plugin {
         try { return Long.parseLong(raw); } catch (Exception e) { return fallback; }
     }
 
-    private void sendCorsEmpty(BufferedOutputStream output) throws IOException {
+    private static String generateSixDigitPin() {
+        int val = 100000 + new SecureRandom().nextInt(900000);
+        return String.valueOf(val);
+    }
+
+    private static byte[] generateRandomSecret() {
+        byte[] buf = new byte[32];
+        new SecureRandom().nextBytes(buf);
+        return buf;
+    }
+
+    private String computeHmacHex(String payload) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(sessionSecret, "HmacSHA256"));
+            byte[] raw = mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(raw.length * 2);
+            for (byte b : raw) {
+                sb.append(String.format(Locale.ROOT, "%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String signSessionToken(String clientId) {
+        String payload = clientId + "." + System.currentTimeMillis();
+        return payload + "." + computeHmacHex(payload);
+    }
+
+    private boolean verifySessionToken(String token) {
+        if (token == null || token.isEmpty()) return false;
+        String[] parts = token.split("\\.");
+        if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
+            return false;
+        }
+        String payload = parts[0] + "." + parts[1];
+        String expected = computeHmacHex(payload);
+        if (expected.isEmpty()) return false;
+        if (!MessageDigest.isEqual(
+            parts[2].getBytes(StandardCharsets.UTF_8),
+            expected.getBytes(StandardCharsets.UTF_8)
+        )) {
+            return false;
+        }
+        long issuedAt = parseLongSafe(parts[1], -1L);
+        long ageMs = System.currentTimeMillis() - issuedAt;
+        return issuedAt > 0 && ageMs >= 0 && ageMs <= 24L * 60L * 60L * 1000L;
+    }
+
+    private boolean isAuthorizedRequest(boolean isLoopback, Map<String, String> headers, String queryString) {
+        if (isLoopback || !requirePin) return true;
+        String authHeader = headers.get("authorization");
+        String token = null;
+        if (authHeader != null && authHeader.startsWith("Bearer ")) {
+            token = authHeader.substring(7).trim();
+        }
+        if (token == null || token.isEmpty()) {
+            token = parseQueryParam(queryString, "token");
+        }
+        return verifySessionToken(token);
+    }
+
+    private String resolveAllowedCorsOrigin(Map<String, String> headers) {
+        String origin = headers != null ? headers.get("origin") : null;
+        if (origin == null || origin.isEmpty()) return null;
+        if ("capacitor://localhost".equals(origin)
+            || "http://localhost".equals(origin)
+            || "https://localhost".equals(origin)) {
+            return origin;
+        }
+        try {
+            URI uri = URI.create(origin);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (host == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                return null;
+            }
+            if ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)) {
+                int port = uri.getPort();
+                return (port == -1 || port == listenPort) ? origin : null;
+            }
+            if (host.startsWith("192.168.")
+                || host.startsWith("10.")
+                || host.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\..*")) {
+                return origin;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private String buildCorsHeaders(Map<String, String> headers) {
+        String allowed = resolveAllowedCorsOrigin(headers);
+        if (allowed == null) {
+            return "Access-Control-Allow-Private-Network: true\r\n";
+        }
+        return "Access-Control-Allow-Origin: " + allowed + "\r\n"
+            + "Vary: Origin\r\n"
+            + "Access-Control-Allow-Credentials: true\r\n"
+            + "Access-Control-Allow-Private-Network: true\r\n";
+    }
+
+    private static class HttpChunkedInputStream extends InputStream {
+        private final BufferedInputStream in;
+        private int chunkRemaining = 0;
+        private boolean eof = false;
+
+        HttpChunkedInputStream(BufferedInputStream in) {
+            this.in = in;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n == -1 ? -1 : (one[0] & 0xFF);
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (eof) return -1;
+            if (chunkRemaining == 0) {
+                String sizeLine = readAsciiLine();
+                if (sizeLine == null) {
+                    eof = true;
+                    return -1;
+                }
+                int semi = sizeLine.indexOf(';');
+                if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
+                int nextSize;
+                try {
+                    nextSize = Integer.parseInt(sizeLine.trim(), 16);
+                } catch (NumberFormatException ex) {
+                    throw new IOException("Chunked header tidak valid.");
+                }
+                if (nextSize <= 0) {
+                    eof = true;
+                    // Drain optional trailing CRLF/headers
+                    while (true) {
+                        String trailer = readAsciiLine();
+                        if (trailer == null || trailer.isEmpty()) break;
+                    }
+                    return -1;
+                }
+                chunkRemaining = nextSize;
+            }
+            int toRead = Math.min(len, chunkRemaining);
+            int n = in.read(b, off, toRead);
+            if (n == -1) {
+                eof = true;
+                return -1;
+            }
+            chunkRemaining -= n;
+            if (chunkRemaining == 0) {
+                readAsciiLine(); // Consume trailing CRLF after chunk data
+            }
+            return n;
+        }
+
+        private String readAsciiLine() throws IOException {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            int count = 0;
+            while (true) {
+                int c = in.read();
+                if (c == -1) return count == 0 ? null : new String(baos.toByteArray(), StandardCharsets.US_ASCII);
+                count++;
+                if (c == '\n') break;
+                if (c != '\r') baos.write(c);
+            }
+            return new String(baos.toByteArray(), StandardCharsets.US_ASCII);
+        }
+    }
+
+    private void sendCorsEmpty(BufferedOutputStream output, Map<String, String> headers) throws IOException {
         String res = "HTTP/1.1 204 No Content\r\n"
-            + "Access-Control-Allow-Origin: *\r\n"
-            + "Access-Control-Allow-Private-Network: true\r\n"
+            + buildCorsHeaders(headers)
             + "Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n"
             + "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
             + "Connection: close\r\n\r\n";
@@ -2539,11 +2879,11 @@ public class TactileLocalTransferPlugin extends Plugin {
         output.flush();
     }
 
-    private void sendJson(BufferedOutputStream output, int status, String json) throws IOException {
+    private void sendJson(BufferedOutputStream output, int status, String json, Map<String, String> headers) throws IOException {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         String header = "HTTP/1.1 " + status + (status == 200 ? " OK" : " Error") + "\r\n"
-            + "Access-Control-Allow-Origin: *\r\n"
-            + "Access-Control-Allow-Private-Network: true\r\n"
+            + buildCorsHeaders(headers)
+            + "X-Content-Type-Options: nosniff\r\n"
             + "Content-Type: application/json; charset=utf-8\r\n"
             + "Content-Length: " + bytes.length + "\r\n"
             + "Connection: close\r\n\r\n";

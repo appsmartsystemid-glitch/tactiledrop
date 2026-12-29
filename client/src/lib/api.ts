@@ -151,7 +151,8 @@ export async function updateHostSettings(
     askBeforeReceive?: boolean;
     deviceName?: string;
     downloadDir?: string;
-  }
+  },
+  hostToken?: string | null
 ): Promise<{
   requirePin: boolean;
   askBeforeReceive?: boolean;
@@ -160,7 +161,7 @@ export async function updateHostSettings(
 }> {
   const res = await fetch(`${baseUrl}/api/settings`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(hostToken ?? null, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch)
   });
   const data = await res.json();
@@ -213,11 +214,12 @@ export async function pollTransferApproval(
 export async function acceptTransferApproval(
   baseUrl: string,
   approvalId: string,
-  downloadDir?: string
+  downloadDir?: string,
+  hostToken?: string | null
 ): Promise<{ accepted: boolean; downloadDir: string }> {
   const res = await fetch(`${baseUrl}/api/transfer/approval/${approvalId}/accept`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(hostToken ?? null, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(downloadDir ? { downloadDir } : {})
   });
   const data = await res.json();
@@ -229,10 +231,12 @@ export async function acceptTransferApproval(
 
 export async function declineTransferApproval(
   baseUrl: string,
-  approvalId: string
+  approvalId: string,
+  hostToken?: string | null
 ): Promise<void> {
   const res = await fetch(`${baseUrl}/api/transfer/approval/${approvalId}/decline`, {
-    method: 'POST'
+    method: 'POST',
+    headers: buildHeaders(hostToken ?? null)
   });
   if (!res.ok) {
     throw new Error('Gagal menolak transfer.');
@@ -248,10 +252,13 @@ export interface BrowseDirsResponse {
 
 export async function browseHostDirs(
   baseUrl: string,
-  dirPath?: string
+  dirPath?: string,
+  hostToken?: string | null
 ): Promise<BrowseDirsResponse> {
   const qs = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
-  const res = await fetch(`${baseUrl}/api/host/browse-dirs${qs}`);
+  const res = await fetch(`${baseUrl}/api/host/browse-dirs${qs}`, {
+    headers: buildHeaders(hostToken ?? null)
+  });
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Gagal membaca daftar folder.');
@@ -262,11 +269,12 @@ export async function browseHostDirs(
 export async function createHostFolder(
   baseUrl: string,
   parentDir: string,
-  folderName: string
+  folderName: string,
+  hostToken?: string | null
 ): Promise<{ createdPath: string }> {
   const res = await fetch(`${baseUrl}/api/host/create-folder`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(hostToken ?? null, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ parentDir, folderName })
   });
   const data = await res.json();
@@ -277,9 +285,13 @@ export async function createHostFolder(
 }
 
 export async function pickHostFolder(
-  baseUrl: string
+  baseUrl: string,
+  hostToken?: string | null
 ): Promise<{ cancelled: boolean; downloadDir: string }> {
-  const res = await fetch(`${baseUrl}/api/host/pick-folder`, { method: 'POST' });
+  const res = await fetch(`${baseUrl}/api/host/pick-folder`, {
+    method: 'POST',
+    headers: buildHeaders(hostToken ?? null)
+  });
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Gagal memilih folder.');
@@ -287,8 +299,14 @@ export async function pickHostFolder(
   return data;
 }
 
-export async function openHostFolder(baseUrl: string): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/host/open-folder`, { method: 'POST' });
+export async function openHostFolder(
+  baseUrl: string,
+  hostToken?: string | null
+): Promise<void> {
+  const res = await fetch(`${baseUrl}/api/host/open-folder`, {
+    method: 'POST',
+    headers: buildHeaders(hostToken ?? null)
+  });
   if (!res.ok) {
     throw new Error('Gagal membuka folder.');
   }
@@ -419,10 +437,11 @@ export async function pushToNativePeer(params: {
   fileId?: string;
   text?: string;
   senderName: string;
+  hostToken?: string | null;
 }): Promise<void> {
   const res = await fetch(`${params.baseUrl}/api/send-to-peer`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(params.hostToken ?? null, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       peerUrl: params.peerUrl,
       fileId: params.fileId,

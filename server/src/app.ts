@@ -199,7 +199,11 @@ function isLoopbackIp(ip: string): boolean {
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 }
 
-function isLocalLanOrigin(origin: string, extraAllowed: string[]): boolean {
+function isLocalLanOrigin(
+  origin: string,
+  extraAllowed: string[],
+  allowedLocalPorts?: Set<string>
+): boolean {
   if (extraAllowed.includes(origin)) return true;
   if (origin === 'capacitor://localhost' || origin === 'http://localhost' || origin === 'https://localhost') {
     return true;
@@ -207,9 +211,12 @@ function isLocalLanOrigin(origin: string, extraAllowed: string[]): boolean {
   try {
     const parsed = new URL(origin);
     const host = parsed.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      if (!allowedLocalPorts || allowedLocalPorts.size === 0) return true;
+      const effectivePort = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+      return allowedLocalPorts.has(effectivePort);
+    }
     return (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
       host.startsWith('192.168.') ||
       host.startsWith('10.') ||
       /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
@@ -235,6 +242,7 @@ export async function createServer(
     persistSettings?: boolean;
     settingsPath?: string;
     askBeforeReceive?: boolean;
+    requirePin?: boolean;
     desktopDisconnectGraceMs?: number;
     onShutdownRequested?: () => void;
   }
@@ -254,9 +262,10 @@ export async function createServer(
   );
 
   let currentDeviceName = config.deviceName;
-  let requirePin = true;
   const persistSettings = options?.persistSettings !== false;
   const initialUserSettings = persistSettings ? loadUserSettings(options?.settingsPath) : {};
+  let requirePin =
+    options?.requirePin ?? initialUserSettings.requirePin ?? true;
   let askBeforeReceive =
     options?.askBeforeReceive ?? initialUserSettings.askBeforeReceive ?? true;
   const allowedDownloadRoots = new Set<string>([path.resolve(config.downloadDir)]);
@@ -270,6 +279,20 @@ export async function createServer(
   const wsClients = new Map<string, WsClientMeta>();
   let hasSeenLoopbackWs = false;
   let desktopCloseTimer: NodeJS.Timeout | null = null;
+  const allowedLocalPorts = new Set<string>();
+  if (config.port > 0) allowedLocalPorts.add(String(config.port));
+  if (!isSeaRuntime() && process.env.TACTILEDROP_PORTABLE !== '1') {
+    allowedLocalPorts.add('5173');
+  }
+
+  function pruneExpiredApprovals(now = Date.now()): void {
+    for (const [id, entry] of approvalOutcomes.entries()) {
+      if (entry.expiresAt <= now) {
+        approvalOutcomes.delete(id);
+      }
+    }
+    store.pruneExpiredApprovals(10 * 60_000, now);
+  }
 
   function clearDesktopCloseTimer(): void {
     if (desktopCloseTimer) {
@@ -299,12 +322,25 @@ export async function createServer(
   }
 
   function broadcastSnapshot(): void {
-    broadcast('state_sync', {
-      radarPeers: discovery.listPeers(),
-      webPeers: store.listWebPeers(),
-      files: store.listFiles(allowedDownloadRoots),
-      textClips: store.listTextClips()
-    });
+    const radarPeers = discovery.listPeers();
+    const webPeers = store.listWebPeers();
+    const ts = Date.now();
+    for (const client of wsClients.values()) {
+      if (client.socket.readyState !== 1) continue;
+      const filter = { viewerId: client.id, isHost: isLoopbackIp(client.ip) };
+      client.socket.send(
+        JSON.stringify({
+          event: 'state_sync',
+          payload: {
+            radarPeers,
+            webPeers,
+            files: store.listFiles(allowedDownloadRoots, filter),
+            textClips: store.listTextClips(filter)
+          },
+          ts
+        })
+      );
+    }
   }
 
   discovery.on('change', () => {
@@ -326,7 +362,7 @@ export async function createServer(
 
   await app.register(cors, {
     origin: (origin, callback) => {
-      if (!origin || isLocalLanOrigin(origin, config.allowedOrigins)) {
+      if (!origin || isLocalLanOrigin(origin, config.allowedOrigins, allowedLocalPorts)) {
         callback(null, true);
         return;
       }
@@ -362,12 +398,33 @@ export async function createServer(
     return verifySessionToken(token, config.sessionSecret).valid;
   }
 
+  function isHostAuthorized(
+    request: FastifyRequest,
+    reply: { code: (status: number) => { send: (body: unknown) => unknown } },
+    forbiddenMessage: string
+  ): boolean {
+    if (!isLoopbackIp(request.ip)) {
+      reply.code(403).send({ error: forbiddenMessage });
+      return false;
+    }
+    const token = extractAuthToken(request);
+    const verified = token ? verifySessionToken(token, config.sessionSecret) : { valid: false };
+    if (!verified.valid || verified.deviceId !== 'host-local') {
+      reply.code(401).send({ error: 'Token otorisasi host lokal tidak valid.' });
+      return false;
+    }
+    return true;
+  }
+
   // Host & network info
   app.get('/api/info', async (request) => {
     const lanAddresses = getLanAddresses(config.port);
     const primaryUrl = lanAddresses[0]?.url ?? `http://localhost:${config.port}`;
     const isHost = isLoopbackIp(request.ip);
     const authorized = isAuthorizedRequest(request);
+    const query = request.query as Record<string, string | undefined>;
+    const viewerId = query.clientId ? sanitizePlainText(query.clientId, 64) : null;
+    const filter = { viewerId, isHost };
 
     return {
       protocol: 'tactiledrop/1',
@@ -392,8 +449,8 @@ export async function createServer(
       pendingApprovals: isHost ? store.listApprovals() : [],
       radarPeers: discovery.listPeers(),
       webPeers: store.listWebPeers(),
-      files: authorized ? store.listFiles(allowedDownloadRoots) : [],
-      textClips: authorized ? store.listTextClips() : []
+      files: authorized ? store.listFiles(allowedDownloadRoots, filter) : [],
+      textClips: authorized ? store.listTextClips(filter) : []
     };
   });
 
@@ -460,10 +517,10 @@ export async function createServer(
     return validated;
   }
 
-  // Host settings (PIN lock, device name & save folder) — localhost host only
+  // Host settings (PIN lock, device name & save folder) — localhost host + hostToken only
   app.patch('/api/settings', async (request, reply) => {
-    if (!isLoopbackIp(request.ip)) {
-      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa mengubah pengaturan.' });
+    if (!isHostAuthorized(request, reply, 'Hanya perangkat host desktop yang bisa mengubah pengaturan.')) {
+      return reply;
     }
     const parsed = SettingsUpdateSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -471,6 +528,9 @@ export async function createServer(
     }
     if (typeof parsed.data.requirePin === 'boolean') {
       requirePin = parsed.data.requirePin;
+      if (persistSettings) {
+        saveUserSettings({ requirePin }, options?.settingsPath);
+      }
     }
     if (typeof parsed.data.askBeforeReceive === 'boolean') {
       askBeforeReceive = parsed.data.askBeforeReceive;
@@ -506,20 +566,20 @@ export async function createServer(
     };
   });
 
-  // Instant in-app directory browser (host localhost only)
+  // Instant in-app directory browser (host localhost + hostToken only)
   app.get('/api/host/browse-dirs', async (request, reply) => {
-    if (!isLoopbackIp(request.ip)) {
-      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa menjelajah folder.' });
+    if (!isHostAuthorized(request, reply, 'Hanya perangkat host desktop yang bisa menjelajah folder.')) {
+      return reply;
     }
     const query = request.query as { path?: string };
     const target = query.path?.trim() || config.downloadDir;
     return listDirectoryChildren(target);
   });
 
-  // Create subfolder safely inside chosen parent (host localhost only)
+  // Create subfolder safely inside chosen parent (host localhost + hostToken only)
   app.post('/api/host/create-folder', async (request, reply) => {
-    if (!isLoopbackIp(request.ip)) {
-      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa membuat folder.' });
+    if (!isHostAuthorized(request, reply, 'Hanya perangkat host desktop yang bisa membuat folder.')) {
+      return reply;
     }
     const parsed = CreateFolderSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -538,10 +598,10 @@ export async function createServer(
     }
   });
 
-  // Native Windows folder picker (host localhost only)
+  // Native Windows folder picker (host localhost + hostToken only)
   app.post('/api/host/pick-folder', async (request, reply) => {
-    if (!isLoopbackIp(request.ip)) {
-      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa memilih folder.' });
+    if (!isHostAuthorized(request, reply, 'Hanya perangkat host desktop yang bisa memilih folder.')) {
+      return reply;
     }
     try {
       const picked = await pickNativeWindowsFolder(config.downloadDir);
@@ -557,10 +617,10 @@ export async function createServer(
     }
   });
 
-  // Open current save folder in Explorer (host localhost only)
+  // Open current save folder in Explorer (host localhost + hostToken only)
   app.post('/api/host/open-folder', async (request, reply) => {
-    if (!isLoopbackIp(request.ip)) {
-      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa membuka folder.' });
+    if (!isHostAuthorized(request, reply, 'Hanya perangkat host desktop yang bisa membuka folder.')) {
+      return reply;
     }
     if (process.platform === 'win32') {
       execFile('explorer.exe', [config.downloadDir], () => {});
@@ -570,13 +630,8 @@ export async function createServer(
 
   // Save file received via WebRTC/Online Mode directly into host Desktop folder (loopback + host-local token)
   app.post('/api/host/save-local', async (request, reply) => {
-    if (!isLoopbackIp(request.ip)) {
-      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang dapat menyimpan lokal.' });
-    }
-    const token = extractAuthToken(request);
-    const verified = token ? verifySessionToken(token, config.sessionSecret) : { valid: false };
-    if (!verified.valid || verified.deviceId !== 'host-local') {
-      return reply.code(401).send({ error: 'Token otorisasi host lokal tidak valid.' });
+    if (!isHostAuthorized(request, reply, 'Hanya perangkat host desktop yang dapat menyimpan lokal.')) {
+      return reply;
     }
 
     const query = request.query as { downloadDir?: string };
@@ -612,13 +667,8 @@ export async function createServer(
 
   // Clean server shutdown from local desktop UI (requires loopback + host-local HMAC token)
   app.post('/api/host/shutdown', async (request, reply) => {
-    if (!isLoopbackIp(request.ip)) {
-      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang dapat mematikan server.' });
-    }
-    const token = extractAuthToken(request);
-    const verified = token ? verifySessionToken(token, config.sessionSecret) : { valid: false };
-    if (!verified.valid || verified.deviceId !== 'host-local') {
-      return reply.code(401).send({ error: 'Token otorisasi host lokal tidak valid.' });
+    if (!isHostAuthorized(request, reply, 'Hanya perangkat host desktop yang dapat mematikan server.')) {
+      return reply;
     }
 
     reply.send({ shuttingDown: true });
@@ -633,6 +683,7 @@ export async function createServer(
     if (!isAuthorizedRequest(request)) {
       return reply.code(401).send({ error: 'Perangkat belum terhubung/terverifikasi PIN.' });
     }
+    pruneExpiredApprovals();
     const parsed = TransferRequestSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Metadata transfer tidak valid.' });
@@ -682,17 +733,18 @@ export async function createServer(
     if (!isAuthorizedRequest(request)) {
       return reply.code(401).send({ error: 'Tidak diizinkan.' });
     }
+    pruneExpiredApprovals();
     const { id } = request.params as { id: string };
     const outcome = approvalOutcomes.get(id);
     if (!outcome) {
-      return reply.code(404).send({ error: 'Permintaan tidak ditemukan.' });
+      return reply.code(404).send({ error: 'Permintaan tidak ditemukan atau sudah kedaluwarsa.' });
     }
     return { id, status: outcome.status };
   });
 
   app.post('/api/transfer/approval/:id/accept', async (request, reply) => {
-    if (!isLoopbackIp(request.ip)) {
-      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa menerima file.' });
+    if (!isHostAuthorized(request, reply, 'Hanya perangkat host desktop yang bisa menerima file.')) {
+      return reply;
     }
     const { id } = request.params as { id: string };
     const parsedBody = ApprovalAcceptSchema.safeParse(request.body);
@@ -724,8 +776,8 @@ export async function createServer(
   });
 
   app.post('/api/transfer/approval/:id/decline', async (request, reply) => {
-    if (!isLoopbackIp(request.ip)) {
-      return reply.code(403).send({ error: 'Hanya perangkat host desktop yang bisa menolak file.' });
+    if (!isHostAuthorized(request, reply, 'Hanya perangkat host desktop yang bisa menolak file.')) {
+      return reply;
     }
     const { id } = request.params as { id: string };
     const resolved = store.resolveApproval(id);
@@ -934,8 +986,8 @@ export async function createServer(
 
   // Push file or WA text directly from Desktop Hub to a discovered native TactileDrop peer on LAN
   app.post('/api/send-to-peer', async (request, reply) => {
-    if (!isLoopbackIp(request.ip)) {
-      return reply.code(403).send({ error: 'Fitur push langsung antar-node hanya tersedia dari host.' });
+    if (!isHostAuthorized(request, reply, 'Fitur push langsung antar-node hanya tersedia dari host.')) {
+      return reply;
     }
 
     const parsed = PeerPushSchema.safeParse(request.body);

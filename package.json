@@ -15,7 +15,8 @@
     "build:portable": "npm run build --workspace=client && node scripts/build-portable.mjs",
     "start": "node server/dist/index.js",
     "test": "npm test --workspace=server && npm test --workspace=client",
-    "cap:sync": "npm run build --workspace=client && npx cap sync android"
+    "android:sync-plugin": "node scripts/patch-android-manifest.mjs",
+    "cap:sync": "npm run build --workspace=client && node scripts/patch-android-manifest.mjs && npx cap sync android"
   },
   "devDependencies": {
     "@capacitor/cli": "^7.2.0",

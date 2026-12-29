@@ -173,14 +173,27 @@ test('validateDownloadDir rejects unsafe system paths and allows custom director
     settingsPath: settingsFile
   });
   try {
+    const infoRes = await ctx.app.inject({ method: 'GET', url: '/api/info' });
+    const hostToken = infoRes.json().hostToken as string;
+    assert.ok(hostToken);
+
     // Non-loopback remote cannot change Desktop save folder
     const remotePatch = await ctx.app.inject({
       method: 'PATCH',
       url: '/api/settings',
       remoteAddress: '192.168.1.88',
+      headers: { authorization: `Bearer ${hostToken}` },
       payload: { downloadDir: dirB }
     });
     assert.equal(remotePatch.statusCode, 403);
+
+    // Loopback without hostToken must be rejected (prevents cross-port localhost CSRF)
+    const missingTokenPatch = await ctx.app.inject({
+      method: 'PATCH',
+      url: '/api/settings',
+      payload: { downloadDir: dirB }
+    });
+    assert.equal(missingTokenPatch.statusCode, 401);
 
     const remotePick = await ctx.app.inject({
       method: 'POST',
@@ -189,18 +202,19 @@ test('validateDownloadDir rejects unsafe system paths and allows custom director
     });
     assert.equal(remotePick.statusCode, 403);
 
-    // Host switches downloadDir to dirB
+    // Host switches downloadDir to dirB and disables requirePin persistently
     const hostPatch = await ctx.app.inject({
       method: 'PATCH',
       url: '/api/settings',
-      payload: { downloadDir: dirB }
+      headers: { authorization: `Bearer ${hostToken}` },
+      payload: { downloadDir: dirB, requirePin: false }
     });
     assert.equal(hostPatch.statusCode, 200);
     assert.equal(hostPatch.json().downloadDir, path.resolve(dirB));
-    assert.equal(
-      JSON.parse(fs.readFileSync(settingsFile, 'utf8')).downloadDir,
-      path.resolve(dirB)
-    );
+    assert.equal(hostPatch.json().requirePin, false);
+    const savedJson = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+    assert.equal(savedJson.downloadDir, path.resolve(dirB));
+    assert.equal(savedJson.requirePin, false);
 
     // Subsequent upload saves into dirB
     const boundary = '----TactileDirB';
@@ -247,6 +261,9 @@ test('Bluetooth-style approval requires Desktop accept and saves to chosen folde
   });
 
   try {
+    const infoRes = await ctx.app.inject({ method: 'GET', url: '/api/info' });
+    const hostToken = infoRes.json().hostToken as string;
+
     const pairRes = await ctx.app.inject({
       method: 'POST',
       url: '/api/pair/verify',
@@ -302,10 +319,18 @@ test('Bluetooth-style approval requires Desktop accept and saves to chosen folde
     });
     assert.equal(selfAccept.statusCode, 403);
 
-    // Desktop accepts and selects dirChosen
+    // Desktop accepts and selects dirChosen (requires hostToken)
+    const unauthAccept = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/transfer/approval/${approvalId}/accept`,
+      payload: { downloadDir: dirChosen }
+    });
+    assert.equal(unauthAccept.statusCode, 401);
+
     const hostAccept = await ctx.app.inject({
       method: 'POST',
       url: `/api/transfer/approval/${approvalId}/accept`,
+      headers: { authorization: `Bearer ${hostToken}` },
       payload: { downloadDir: dirChosen }
     });
     assert.equal(hostAccept.statusCode, 200);
@@ -347,6 +372,7 @@ test('Bluetooth-style approval requires Desktop accept and saves to chosen folde
     const hostCreate = await ctx.app.inject({
       method: 'POST',
       url: '/api/host/create-folder',
+      headers: { authorization: `Bearer ${hostToken}` },
       payload: { parentDir: dirChosen, folderName: '../SubBaru' }
     });
     assert.equal(hostCreate.statusCode, 200);
@@ -354,7 +380,8 @@ test('Bluetooth-style approval requires Desktop accept and saves to chosen folde
 
     const hostBrowse = await ctx.app.inject({
       method: 'GET',
-      url: `/api/host/browse-dirs?path=${encodeURIComponent(dirChosen)}`
+      url: `/api/host/browse-dirs?path=${encodeURIComponent(dirChosen)}`,
+      headers: { authorization: `Bearer ${hostToken}` }
     });
     assert.equal(hostBrowse.statusCode, 200);
     assert.ok(hostBrowse.json().folders.some((f: { name: string }) => f.name === 'SubBaru'));
@@ -552,5 +579,82 @@ test('Host save-local endpoint requires loopback + host-local token and writes s
     await ctx.app.close();
     fs.rmSync(dirDefault, { recursive: true, force: true });
     fs.rmSync(dirCustom, { recursive: true, force: true });
+  }
+});
+
+test('Targeted peer clips/files are hidden from other LAN peers and arbitrary localhost ports are blocked by CORS', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tactiledrop-priv-'));
+  const config: ServerConfig = {
+    port: 4848,
+    host: '127.0.0.1',
+    discoveryPort: 0,
+    discoveryMulticastGroup: '239.255.47.47',
+    deviceId: 'test-device-priv',
+    deviceName: 'Privacy Host',
+    sessionSecret: 'test-secret-0123456789abcdef0123456789',
+    downloadDir: tempDir,
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    allowedOrigins: []
+  };
+
+  const ctx = await createServer(config, { enableDiscovery: false, persistSettings: false });
+  try {
+    const pairA = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/pair/verify',
+      remoteAddress: '192.168.1.20',
+      payload: { pin: ctx.pairingPin, deviceName: 'HP A', platform: 'android' }
+    });
+    const pairB = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/pair/verify',
+      remoteAddress: '192.168.1.21',
+      payload: { pin: ctx.pairingPin, deviceName: 'HP B', platform: 'android' }
+    });
+    const tokenA = pairA.json().token as string;
+    const tokenB = pairB.json().token as string;
+
+    // Host sends targeted clip specifically to peer-a
+    const targeted = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/text',
+      payload: { text: 'Rahasia untuk A', senderName: 'Host', senderId: 'host', targetPeerId: 'peer-a' }
+    });
+    assert.equal(targeted.statusCode, 200);
+
+    // Broadcast clip visible to all
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/text',
+      payload: { text: 'Untuk semua', senderName: 'Host', senderId: 'host' }
+    });
+
+    const infoA = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/info?clientId=peer-a',
+      remoteAddress: '192.168.1.20',
+      headers: { authorization: `Bearer ${tokenA}` }
+    });
+    assert.equal(infoA.json().textClips.length, 2);
+
+    const infoB = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/info?clientId=peer-b',
+      remoteAddress: '192.168.1.21',
+      headers: { authorization: `Bearer ${tokenB}` }
+    });
+    assert.equal(infoB.json().textClips.length, 1);
+    assert.equal(infoB.json().textClips[0].text, 'Untuk semua');
+
+    // Arbitrary localhost port must be rejected by CORS
+    const badCors = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/info',
+      headers: { origin: 'http://localhost:9999' }
+    });
+    assert.equal(badCors.statusCode, 500);
+  } finally {
+    await ctx.app.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

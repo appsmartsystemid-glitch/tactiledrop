@@ -2,7 +2,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = process.cwd();
+const nativePluginSource = path.join(root, 'native', 'android', 'TactileLocalTransferPlugin.java');
+const androidPluginTarget = path.join(
+  root,
+  'android',
+  'app',
+  'src',
+  'main',
+  'java',
+  'id',
+  'tactiledrop',
+  'app',
+  'TactileLocalTransferPlugin.java'
+);
 const manifestPath = path.join(root, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
+
+if (fs.existsSync(nativePluginSource) && fs.existsSync(path.dirname(androidPluginTarget))) {
+  fs.copyFileSync(nativePluginSource, androidPluginTarget);
+}
 const mainActivityPath = path.join(
   root,
   'android',

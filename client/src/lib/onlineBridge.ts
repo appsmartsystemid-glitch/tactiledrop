@@ -92,12 +92,95 @@ const DEFAULT_SIGNAL_BROKER =
   viteEnv.VITE_ONLINE_SIGNAL_URL?.trim() || 'wss://broker.emqx.io:8084/mqtt';
 
 const MAX_RELAY_FILE_BYTES = 10 * 1024 * 1024; // 10 MB fallback over WSS when strict NAT blocks P2P
+export const MAX_P2P_FILE_BYTES = 512 * 1024 * 1024; // 512 MB safety cap for in-memory browser Blob assembly
 const DC_CHUNK_SIZE = 32 * 1024;
-const RELAY_CHUNK_SIZE = 24 * 1024;
+export const RELAY_CHUNK_SIZE = 24 * 1024;
+export const MAX_RELAY_CHUNKS = Math.ceil(MAX_RELAY_FILE_BYTES / RELAY_CHUNK_SIZE) + 2;
 const TRANSFER_ID_LEN = 36; // Standard UUID length
+const INCOMING_TRANSFER_IDLE_MS = 60_000;
+const MAX_SEEN_TEXT_IDS = 500;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+
+export async function deriveRoomAesKey(roomCode: string): Promise<CryptoKey | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  const material = textEncoder.encode(`hayyandrop:e2ee:v1:${roomCode}`);
+  const digest = await subtle.digest('SHA-256', material);
+  return subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+export async function encryptSignalPayload(rawJson: string, key: CryptoKey | null): Promise<string> {
+  if (!key || !globalThis.crypto?.subtle) return rawJson;
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    textEncoder.encode(rawJson)
+  );
+  return JSON.stringify({
+    enc: 1,
+    iv: uint8ToBase64(iv),
+    ct: uint8ToBase64(new Uint8Array(encrypted))
+  });
+}
+
+export async function decryptSignalPayload(
+  raw: string,
+  key: CryptoKey | null
+): Promise<SignalMessage | null> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  const envelope = parsed as { enc?: unknown; iv?: unknown; ct?: unknown };
+  if (envelope.enc === 1) {
+    if (!key || !globalThis.crypto?.subtle) return null;
+    if (typeof envelope.iv !== 'string' || typeof envelope.ct !== 'string') return null;
+    try {
+      const ivBytes = base64ToUint8(envelope.iv);
+      if (ivBytes.byteLength !== 12) return null;
+      const iv = new Uint8Array(ivBytes.byteLength);
+      iv.set(ivBytes);
+      const ctBytes = base64ToUint8(envelope.ct);
+      const ct = new Uint8Array(ctBytes.byteLength);
+      ct.set(ctBytes);
+      const plainBuf = await globalThis.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv },
+        key,
+        ct
+      );
+      const inner = JSON.parse(textDecoder.decode(plainBuf));
+      return inner && typeof inner === 'object' ? (inner as SignalMessage) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return parsed as SignalMessage;
+}
+
+export function assembleRelayChunks(
+  chunks: Map<number, Uint8Array>,
+  totalChunks: number
+): Uint8Array[] | null {
+  if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > MAX_RELAY_CHUNKS) {
+    return null;
+  }
+  if (chunks.size !== totalChunks) return null;
+  const ordered: Uint8Array[] = [];
+  for (let i = 0; i < totalChunks; i += 1) {
+    const part = chunks.get(i);
+    if (!part) return null;
+    ordered.push(part);
+  }
+  return ordered;
+}
 
 function getIceServers(): RTCIceServer[] {
   const raw = viteEnv.VITE_ICE_SERVERS?.trim();
@@ -175,6 +258,7 @@ export class OnlineRoomSession {
       dc: RTCDataChannel | null;
       makingOffer: boolean;
       ignoreOffer: boolean;
+      disconnectTimer: number | null;
     }
   >();
   private readonly incomingDcTransfers = new Map<
@@ -187,6 +271,8 @@ export class OnlineRoomSession {
       senderId: string;
       targetPeerId?: string;
       createdAt: number;
+      receivedBytes: number;
+      lastActivityAt: number;
       chunks: Uint8Array[];
     }
   >();
@@ -199,11 +285,15 @@ export class OnlineRoomSession {
       senderName: string;
       senderId: string;
       createdAt: number;
-      chunks: Array<Uint8Array | undefined>;
+      totalChunks: number;
+      lastActivityAt: number;
+      chunks: Map<number, Uint8Array>;
     }
   >();
   private readonly seenTextIds = new Set<string>();
   private readonly createdBlobUrls: string[] = [];
+  private roomKeyPromise: Promise<CryptoKey | null> | null = null;
+  private publishChain: Promise<void> = Promise.resolve();
   private heartbeatTimer: number | null = null;
   private pruneTimer: number | null = null;
   private destroyed = false;
@@ -216,6 +306,7 @@ export class OnlineRoomSession {
     private readonly callbacks: OnlineRoomCallbacks
   ) {
     this.topic = `hayyandrop/v1/r/${roomCode}`;
+    this.roomKeyPromise = deriveRoomAesKey(roomCode).catch(() => null);
     this.signal = new MqttSignalClient(
       DEFAULT_SIGNAL_BROKER,
       `hd_${myId.slice(0, 12)}_${Math.random().toString(16).slice(2, 6)}`,
@@ -232,10 +323,21 @@ export class OnlineRoomSession {
             });
           }
         },
-        onMessage: (_topic, payload) => this.handleSignalRaw(payload),
+        onMessage: (_topic, payload) => {
+          void this.handleSignalRaw(payload);
+        },
         onError: (reason) => this.callbacks.onNotify(reason)
       }
     );
+  }
+
+  private rememberTextId(id: string): void {
+    this.seenTextIds.add(id);
+    while (this.seenTextIds.size > MAX_SEEN_TEXT_IDS) {
+      const oldest = this.seenTextIds.values().next().value;
+      if (!oldest) break;
+      this.seenTextIds.delete(oldest);
+    }
   }
 
   start(): void {
@@ -254,13 +356,24 @@ export class OnlineRoomSession {
 
     this.pruneTimer = window.setInterval(() => {
       if (this.destroyed) return;
-      const cutoff = Date.now() - 19_000;
+      const now = Date.now();
+      const cutoff = now - 19_000;
       let changed = false;
       for (const [id, peer] of this.peers.entries()) {
         if (peer.lastSeen < cutoff) {
           this.peers.delete(id);
           this.closePeerConnection(id);
           changed = true;
+        }
+      }
+      for (const [tid, entry] of this.incomingDcTransfers.entries()) {
+        if (now - entry.lastActivityAt > INCOMING_TRANSFER_IDLE_MS) {
+          this.incomingDcTransfers.delete(tid);
+        }
+      }
+      for (const [tid, entry] of this.incomingRelayTransfers.entries()) {
+        if (now - entry.lastActivityAt > INCOMING_TRANSFER_IDLE_MS) {
+          this.incomingRelayTransfers.delete(tid);
         }
       }
       if (changed) this.emitPeers();
@@ -281,6 +394,8 @@ export class OnlineRoomSession {
     this.destroyed = true;
     if (this.heartbeatTimer !== null) window.clearInterval(this.heartbeatTimer);
     if (this.pruneTimer !== null) window.clearInterval(this.pruneTimer);
+    this.incomingDcTransfers.clear();
+    this.incomingRelayTransfers.clear();
     this.publishSignal({ type: 'bye', peerId: this.myId });
     for (const id of Array.from(this.connections.keys())) {
       this.closePeerConnection(id);
@@ -308,7 +423,7 @@ export class OnlineRoomSession {
       targetPeerId,
       createdAt
     };
-    this.seenTextIds.add(id);
+    this.rememberTextId(id);
 
     const dcTargets = this.getOpenChannels(targetPeerId);
     if (dcTargets.length > 0) {
@@ -321,22 +436,31 @@ export class OnlineRoomSession {
         targetPeerId,
         createdAt
       };
+      let sentCount = 0;
       for (const dc of dcTargets) {
-        dc.send(JSON.stringify(msg));
+        try {
+          if (dc.readyState === 'open') {
+            dc.send(JSON.stringify(msg));
+            sentCount += 1;
+          }
+        } catch {
+          // Fall back to signaling if all channels failed
+        }
       }
-    } else {
-      const published = this.publishSignal({
-        type: 'text',
-        id,
-        text: cleanText,
-        senderName: this.myName,
-        senderId: this.myId,
-        targetPeerId,
-        createdAt
-      });
-      if (!published) {
-        throw new Error('Belum terhubung ke jaringan internet signaling.');
-      }
+      if (sentCount > 0) return clip;
+    }
+
+    const published = await this.publishSignalAsync({
+      type: 'text',
+      id,
+      text: cleanText,
+      senderName: this.myName,
+      senderId: this.myId,
+      targetPeerId,
+      createdAt
+    });
+    if (!published) {
+      throw new Error('Belum terhubung ke jaringan internet signaling.');
     }
     return clip;
   }
@@ -366,8 +490,37 @@ export class OnlineRoomSession {
     const sentItems: SharedFileItem[] = [];
 
     if (channels.length > 0) {
+      let activeChannels = [...channels];
+      const sendToChannels = async (payload: string | Uint8Array): Promise<void> => {
+        const surviving: RTCDataChannel[] = [];
+        for (const dc of activeChannels) {
+          if (dc.readyState !== 'open') continue;
+          try {
+            await this.waitForDataChannelBuffer(dc);
+            if (dc.readyState !== 'open') continue;
+            if (typeof payload === 'string') {
+              dc.send(payload);
+            } else {
+              dc.send(payload as Uint8Array<ArrayBuffer>);
+            }
+            surviving.push(dc);
+          } catch {
+            // Skip dropped channel without aborting other healthy peers
+          }
+        }
+        activeChannels = surviving;
+        if (activeChannels.length === 0) {
+          throw new Error('Koneksi P2P ke perangkat tujuan terputus saat mengirim file.');
+        }
+      };
+
       // Fast WebRTC P2P DataChannel path
       for (const file of files) {
+        if (file.size > MAX_P2P_FILE_BYTES) {
+          throw new Error(
+            `File ${file.name} melebihi batas aman memori browser (512 MB) di Mode Online. Gunakan Mode Offline untuk file sangat besar.`
+          );
+        }
         const transferId = makeUuid36();
         const createdAt = Date.now();
         const startMsg: DataChannelControlMessage = {
@@ -382,9 +535,7 @@ export class OnlineRoomSession {
           createdAt
         };
 
-        for (const dc of channels) {
-          dc.send(JSON.stringify(startMsg));
-        }
+        await sendToChannels(JSON.stringify(startMsg));
 
         const idPrefix = textEncoder.encode(transferId);
         let offset = 0;
@@ -395,10 +546,7 @@ export class OnlineRoomSession {
           frame.set(idPrefix, 0);
           frame.set(buf, TRANSFER_ID_LEN);
 
-          for (const dc of channels) {
-            await this.waitForDataChannelBuffer(dc);
-            dc.send(frame);
-          }
+          await sendToChannels(frame);
 
           offset += buf.length;
           sentBytesTotal += buf.length;
@@ -412,10 +560,7 @@ export class OnlineRoomSession {
         }
 
         const endMsg: DataChannelControlMessage = { kind: 'file-end', transferId };
-        for (const dc of channels) {
-          await this.waitForDataChannelBuffer(dc);
-          dc.send(JSON.stringify(endMsg));
-        }
+        await sendToChannels(JSON.stringify(endMsg));
 
         const localBlobUrl = URL.createObjectURL(file);
         this.createdBlobUrls.push(localBlobUrl);
@@ -446,7 +591,7 @@ export class OnlineRoomSession {
       const transferId = makeUuid36();
       const createdAt = Date.now();
       const totalChunks = Math.max(1, Math.ceil(file.size / RELAY_CHUNK_SIZE));
-      const okStart = this.publishSignal({
+      const okStart = await this.publishSignalAsync({
         type: 'relay-start',
         transferId,
         name: file.name,
@@ -466,7 +611,7 @@ export class OnlineRoomSession {
         const start = idx * RELAY_CHUNK_SIZE;
         const slice = file.slice(start, start + RELAY_CHUNK_SIZE);
         const buf = new Uint8Array(await slice.arrayBuffer());
-        const okChunk = this.publishSignal({
+        const okChunk = await this.publishSignalAsync({
           type: 'relay-chunk',
           transferId,
           senderId: this.myId,
@@ -489,7 +634,7 @@ export class OnlineRoomSession {
         await sleep(30);
       }
 
-      this.publishSignal({
+      await this.publishSignalAsync({
         type: 'relay-end',
         transferId,
         senderId: this.myId,
@@ -540,8 +685,27 @@ export class OnlineRoomSession {
     });
   }
 
-  private publishSignal(msg: SignalMessage): boolean {
-    return this.signal.publish(this.topic, JSON.stringify(msg));
+  private publishSignalAsync(msg: SignalMessage): Promise<boolean> {
+    const rawJson = JSON.stringify(msg);
+    const run = async (): Promise<boolean> => {
+      try {
+        const key = this.roomKeyPromise ? await this.roomKeyPromise : null;
+        const payload = await encryptSignalPayload(rawJson, key);
+        return this.signal.publish(this.topic, payload);
+      } catch {
+        return false;
+      }
+    };
+    const next = this.publishChain.then(run, run);
+    this.publishChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  private publishSignal(msg: SignalMessage): void {
+    void this.publishSignalAsync(msg);
   }
 
   private emitPeers(): void {
@@ -549,14 +713,11 @@ export class OnlineRoomSession {
     this.callbacks.onPeersChange(list);
   }
 
-  private handleSignalRaw(raw: string): void {
+  private async handleSignalRaw(raw: string): Promise<void> {
     if (this.destroyed) return;
-    let msg: SignalMessage;
-    try {
-      msg = JSON.parse(raw) as SignalMessage;
-    } catch {
-      return;
-    }
+    const key = this.roomKeyPromise ? await this.roomKeyPromise : null;
+    const msg = await decryptSignalPayload(raw, key);
+    if (!msg || this.destroyed) return;
 
     if (msg.type === 'hello') {
       if (msg.peerId === this.myId) return;
@@ -609,7 +770,7 @@ export class OnlineRoomSession {
       if (msg.senderId === this.myId) return;
       if (msg.targetPeerId && msg.targetPeerId !== this.myId) return;
       if (this.seenTextIds.has(msg.id)) return;
-      this.seenTextIds.add(msg.id);
+      this.rememberTextId(msg.id);
       this.callbacks.onTextReceived({
         id: msg.id,
         text: msg.text,
@@ -625,6 +786,17 @@ export class OnlineRoomSession {
     if (msg.type === 'relay-start') {
       if (msg.senderId === this.myId) return;
       if (msg.targetPeerId && msg.targetPeerId !== this.myId) return;
+      if (
+        !Number.isInteger(msg.totalChunks) ||
+        msg.totalChunks < 1 ||
+        msg.totalChunks > MAX_RELAY_CHUNKS ||
+        typeof msg.size !== 'number' ||
+        !Number.isFinite(msg.size) ||
+        msg.size < 0 ||
+        msg.size > MAX_RELAY_FILE_BYTES
+      ) {
+        return;
+      }
       this.incomingRelayTransfers.set(msg.transferId, {
         name: msg.name,
         size: msg.size,
@@ -632,7 +804,9 @@ export class OnlineRoomSession {
         senderName: msg.senderName,
         senderId: msg.senderId,
         createdAt: msg.createdAt,
-        chunks: new Array(msg.totalChunks)
+        totalChunks: msg.totalChunks,
+        lastActivityAt: Date.now(),
+        chunks: new Map()
       });
       return;
     }
@@ -642,7 +816,17 @@ export class OnlineRoomSession {
       if (msg.targetPeerId && msg.targetPeerId !== this.myId) return;
       const entry = this.incomingRelayTransfers.get(msg.transferId);
       if (!entry) return;
-      entry.chunks[msg.index] = base64ToUint8(msg.dataB64);
+      if (!Number.isInteger(msg.index) || msg.index < 0 || msg.index >= entry.totalChunks) {
+        return;
+      }
+      try {
+        const bytes = base64ToUint8(msg.dataB64);
+        if (bytes.byteLength > RELAY_CHUNK_SIZE + 64) return;
+        entry.chunks.set(msg.index, bytes);
+        entry.lastActivityAt = Date.now();
+      } catch {
+        // Ignore malformed base64 chunk
+      }
       return;
     }
 
@@ -652,7 +836,11 @@ export class OnlineRoomSession {
       const entry = this.incomingRelayTransfers.get(msg.transferId);
       if (!entry) return;
       this.incomingRelayTransfers.delete(msg.transferId);
-      const validParts = entry.chunks.filter((c): c is Uint8Array => Boolean(c));
+      const validParts = assembleRelayChunks(entry.chunks, entry.totalChunks);
+      if (!validParts) {
+        this.callbacks.onNotify(`File ${entry.name} gagal diterima utuh (paket terputus).`);
+        return;
+      }
       const blob = new Blob(validParts as BlobPart[], { type: entry.mimeType });
       const blobUrl = URL.createObjectURL(blob);
       this.createdBlobUrls.push(blobUrl);
@@ -679,7 +867,8 @@ export class OnlineRoomSession {
       pc,
       dc: null as RTCDataChannel | null,
       makingOffer: false,
-      ignoreOffer: false
+      ignoreOffer: false,
+      disconnectTimer: null as number | null
     };
     this.connections.set(peerId, state);
 
@@ -695,11 +884,41 @@ export class OnlineRoomSession {
     };
 
     pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') {
+        if (state.disconnectTimer !== null) {
+          window.clearTimeout(state.disconnectTimer);
+          state.disconnectTimer = null;
+        }
+        return;
+      }
+      if (pc.connectionState === 'disconnected') {
+        if (state.disconnectTimer === null) {
+          state.disconnectTimer = window.setTimeout(() => {
+            state.disconnectTimer = null;
+            if (
+              !this.destroyed &&
+              this.connections.get(peerId) === state &&
+              (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')
+            ) {
+              const p = this.peers.get(peerId);
+              if (p) {
+                p.p2pReady = false;
+                this.emitPeers();
+              }
+              this.closePeerConnection(peerId);
+            }
+          }, 4000);
+        }
+        return;
+      }
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
         const p = this.peers.get(peerId);
         if (p) {
           p.p2pReady = false;
           this.emitPeers();
+        }
+        if (this.connections.get(peerId) === state) {
+          this.closePeerConnection(peerId);
         }
       }
     };
@@ -773,7 +992,7 @@ export class OnlineRoomSession {
       const msg = JSON.parse(raw) as DataChannelControlMessage;
       if (msg.kind === 'text') {
         if (this.seenTextIds.has(msg.id)) return;
-        this.seenTextIds.add(msg.id);
+        this.rememberTextId(msg.id);
         this.callbacks.onTextReceived({
           id: msg.id,
           text: msg.text,
@@ -784,6 +1003,15 @@ export class OnlineRoomSession {
           createdAt: msg.createdAt
         });
       } else if (msg.kind === 'file-start') {
+        if (
+          typeof msg.size !== 'number' ||
+          !Number.isFinite(msg.size) ||
+          msg.size < 0 ||
+          msg.size > MAX_P2P_FILE_BYTES
+        ) {
+          this.callbacks.onNotify(`File ${msg.name} ditolak karena melewati batas aman 512 MB.`);
+          return;
+        }
         this.incomingDcTransfers.set(msg.transferId, {
           name: msg.name,
           size: msg.size,
@@ -792,6 +1020,8 @@ export class OnlineRoomSession {
           senderId: msg.senderId,
           targetPeerId: msg.targetPeerId,
           createdAt: msg.createdAt,
+          receivedBytes: 0,
+          lastActivityAt: Date.now(),
           chunks: []
         });
       } else if (msg.kind === 'file-end') {
@@ -825,7 +1055,16 @@ export class OnlineRoomSession {
     const transferId = textDecoder.decode(view.subarray(0, TRANSFER_ID_LEN));
     const entry = this.incomingDcTransfers.get(transferId);
     if (!entry) return;
-    entry.chunks.push(view.slice(TRANSFER_ID_LEN));
+    const chunk = view.slice(TRANSFER_ID_LEN);
+    const maxExpected = Math.min(MAX_P2P_FILE_BYTES, entry.size + DC_CHUNK_SIZE);
+    if (entry.receivedBytes + chunk.byteLength > maxExpected) {
+      this.incomingDcTransfers.delete(transferId);
+      this.callbacks.onNotify(`Transfer ${entry.name} dibatalkan karena ukuran melebihi deklarasi.`);
+      return;
+    }
+    entry.receivedBytes += chunk.byteLength;
+    entry.lastActivityAt = Date.now();
+    entry.chunks.push(chunk);
   }
 
   private async handleOffer(from: string, sdp: RTCSessionDescriptionInit): Promise<void> {
@@ -875,6 +1114,10 @@ export class OnlineRoomSession {
     const entry = this.connections.get(peerId);
     if (!entry) return;
     this.connections.delete(peerId);
+    if (entry.disconnectTimer !== null) {
+      window.clearTimeout(entry.disconnectTimer);
+      entry.disconnectTimer = null;
+    }
     try {
       entry.dc?.close();
     } catch {

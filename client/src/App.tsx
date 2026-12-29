@@ -210,7 +210,14 @@ export function App() {
   const [pinError, setPinError] = useState('');
   const [shuttingDown, setShuttingDown] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [timestampCameraOpen, setTimestampCameraOpen] = useState(false);
+  const previewTimestampCamera = useMemo(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('preview') === 'timestamp';
+    } catch {
+      return false;
+    }
+  }, []);
+  const [timestampCameraOpen, setTimestampCameraOpen] = useState(() => previewTimestampCamera);
   const [pendingShare, setPendingShare] = useState<IncomingSharePayload | null>(null);
   const [sendingPendingShare, setSendingPendingShare] = useState(false);
   const [injectedWaDraft, setInjectedWaDraft] = useState<{ key: number; text: string } | null>(null);
@@ -928,7 +935,8 @@ export function App() {
             baseUrl,
             peerUrl: selectedTarget.url,
             text,
-            senderName: myName
+            senderName: myName,
+            hostToken: serverInfo?.hostToken ?? token
           });
         } else {
           await sendTextClip({
@@ -989,9 +997,11 @@ export function App() {
   async function handleTogglePinLock() {
     if (!serverInfo?.isHost) return;
     try {
-      const updated = await updateHostSettings(baseUrl, {
-        requirePin: !serverInfo.requirePin
-      });
+      const updated = await updateHostSettings(
+        baseUrl,
+        { requirePin: !serverInfo.requirePin },
+        serverInfo.hostToken ?? token
+      );
       setServerInfo((prev) => (prev ? { ...prev, requirePin: updated.requirePin } : prev));
       notify(updated.requirePin ? 'Kunci PIN aktif.' : 'Kunci PIN mati.');
     } catch {
@@ -1007,7 +1017,7 @@ export function App() {
 
   async function handleNativeWindowsDialogFallback() {
     try {
-      const result = await pickHostFolder(baseUrl);
+      const result = await pickHostFolder(baseUrl, serverInfo?.hostToken ?? token);
       if (!result.cancelled) {
         if (browserPurpose === 'approval') {
           setApprovalDir(result.downloadDir);
@@ -1023,7 +1033,11 @@ export function App() {
   async function handleSaveManualFolder(targetPath: string) {
     setFolderError('');
     try {
-      const updated = await updateHostSettings(baseUrl, { downloadDir: targetPath });
+      const updated = await updateHostSettings(
+        baseUrl,
+        { downloadDir: targetPath },
+        serverInfo?.hostToken ?? token
+      );
       if (updated.downloadDir) {
         setServerInfo((prev) => (prev ? { ...prev, downloadDir: updated.downloadDir } : prev));
         notify(`Folder simpan diubah ke: ${updated.downloadDir}`);
@@ -1036,7 +1050,7 @@ export function App() {
 
   async function handleOpenFolderExplorer() {
     try {
-      await openHostFolder(baseUrl);
+      await openHostFolder(baseUrl, serverInfo?.hostToken ?? token);
     } catch {
       notify('Gagal membuka folder di Explorer.');
     }
@@ -1045,9 +1059,11 @@ export function App() {
   async function handleToggleAskBeforeReceive() {
     if (!serverInfo?.isHost) return;
     try {
-      const updated = await updateHostSettings(baseUrl, {
-        askBeforeReceive: !serverInfo.askBeforeReceive
-      });
+      const updated = await updateHostSettings(
+        baseUrl,
+        { askBeforeReceive: !serverInfo.askBeforeReceive },
+        serverInfo.hostToken ?? token
+      );
       setServerInfo((prev) =>
         prev ? { ...prev, askBeforeReceive: updated.askBeforeReceive } : prev
       );
@@ -1089,7 +1105,12 @@ export function App() {
         setApprovalQueue((prev) => prev.filter((a) => a.id !== activeApproval.id));
         notify(`Menerima file ke ${res.downloadDir}`);
       } else {
-        const res = await acceptTransferApproval(baseUrl, activeApproval.id, approvalDir);
+        const res = await acceptTransferApproval(
+          baseUrl,
+          activeApproval.id,
+          approvalDir,
+          serverInfo?.hostToken ?? token
+        );
         setServerInfo((prev) => (prev ? { ...prev, downloadDir: res.downloadDir } : prev));
         setApprovalQueue((prev) => prev.filter((a) => a.id !== activeApproval.id));
         notify(`Menerima file ke ${res.downloadDir}`);
@@ -1108,7 +1129,7 @@ export function App() {
       if (activeApproval.id.startsWith('online-')) {
         onlinePendingBlobsRef.current.delete(activeApproval.id);
       } else {
-        await declineTransferApproval(baseUrl, activeApproval.id);
+        await declineTransferApproval(baseUrl, activeApproval.id, serverInfo?.hostToken ?? token);
       }
       setApprovalQueue((prev) => prev.filter((a) => a.id !== activeApproval.id));
       notify('Pengiriman file ditolak.');
@@ -1776,7 +1797,9 @@ export function App() {
               onOpenFolderExplorer={handleOpenFolderExplorer}
               onUploadFiles={handleUploadFiles}
               onDeleteFile={handleDeleteFile}
-              onOpenTimestampCamera={isNative ? () => setTimestampCameraOpen(true) : undefined}
+              onOpenTimestampCamera={
+                isNative || previewTimestampCamera ? () => setTimestampCameraOpen(true) : undefined
+              }
               onNotify={notify}
               fileInputRef={fileInputRef}
               mediaInputRef={mediaInputRef}
@@ -2057,6 +2080,7 @@ export function App() {
       <FolderBrowserDialog
         dialogRef={instantBrowserRef}
         baseUrl={baseUrl}
+        hostToken={serverInfo?.hostToken ?? token}
         initialDir={
           browserPurpose === 'approval'
             ? approvalDir || serverInfo?.downloadDir || ''
@@ -2068,7 +2092,11 @@ export function App() {
             setApprovalDir(chosenPath);
             notify(`Folder tujuan: ${chosenPath}`);
           } else {
-            const updated = await updateHostSettings(baseUrl, { downloadDir: chosenPath });
+            const updated = await updateHostSettings(
+              baseUrl,
+              { downloadDir: chosenPath },
+              serverInfo?.hostToken ?? token
+            );
             if (updated.downloadDir) {
               setServerInfo((prev) => (prev ? { ...prev, downloadDir: updated.downloadDir } : prev));
               notify(`Folder simpan: ${updated.downloadDir}`);
@@ -2085,8 +2113,8 @@ export function App() {
         onScanned={handleQrScanned}
       />
 
-      {/* Camera Timestamp Modal (APK Only) */}
-      {isNative && (
+      {/* Camera Timestamp Modal (APK Only, or ?preview=timestamp) */}
+      {(isNative || previewTimestampCamera) && (
         <TimestampCameraDialog
           open={timestampCameraOpen}
           targetName={activeTargetName}

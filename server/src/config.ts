@@ -57,6 +57,7 @@ export interface UserSettings {
   downloadDir?: string;
   deviceName?: string;
   askBeforeReceive?: boolean;
+  requirePin?: boolean;
 }
 
 export interface FolderPreset {

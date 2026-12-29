@@ -10,6 +10,7 @@ import {
 interface FolderBrowserDialogProps {
   dialogRef: React.RefObject<HTMLDialogElement | null>;
   baseUrl: string;
+  hostToken?: string | null;
   initialDir: string;
   presets: FolderPreset[];
   onSelectFolder: (chosenPath: string) => Promise<void> | void;
@@ -19,6 +20,7 @@ interface FolderBrowserDialogProps {
 export function FolderBrowserDialog({
   dialogRef,
   baseUrl,
+  hostToken,
   initialDir,
   presets,
   onSelectFolder,
@@ -34,7 +36,7 @@ export function FolderBrowserDialog({
     setLoading(true);
     setError('');
     try {
-      const res = await browseHostDirs(baseUrl, targetPath);
+      const res = await browseHostDirs(baseUrl, targetPath, hostToken);
       setListing(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal membuka folder.');
@@ -73,7 +75,8 @@ export function FolderBrowserDialog({
       const { createdPath } = await createHostFolder(
         baseUrl,
         listing.currentPath,
-        newFolderName.trim()
+        newFolderName.trim(),
+        hostToken
       );
       setNewFolderName('');
       setShowNewFolder(false);
