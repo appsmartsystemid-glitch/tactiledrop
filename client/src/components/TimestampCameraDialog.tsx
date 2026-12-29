@@ -204,6 +204,7 @@ export function TimestampCameraDialog({
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const orientedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const galleryPickerInputRef = useRef<HTMLInputElement>(null);
 
   const [config, setConfig] = useState<TimestampConfig>(() => ({
     ...loadTimestampConfig(),
@@ -752,15 +753,15 @@ export function TimestampCameraDialog({
     const video = videoRef.current;
     if (!video || video.readyState < 2 || video.videoWidth === 0) return;
 
-    // Live preview for front camera is mirrored like a mirror, while captured/saved
-    // photos remain un-mirrored so text and subjects appear normally.
+    // Keep front camera captures mirrored to match the live viewfinder preview.
+    const mirrorCaptured = facingMode === 'user';
     const flip180 = shouldFlipCamera180(isNative, facingMode, rotationRef.current);
     const rawCanvas = document.createElement('canvas');
     const oriented = drawOrientedVideoFrame(
       rawCanvas,
       video,
       rotationRef.current,
-      false,
+      mirrorCaptured,
       flip180
     );
 
@@ -872,6 +873,44 @@ export function TimestampCameraDialog({
     }
   }
 
+  async function decodeImageToCapturedSource(file: File): Promise<CapturedSource> {
+    if (typeof createImageBitmap === 'function') {
+      let bitmap: ImageBitmap;
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch {
+        bitmap = await createImageBitmap(file);
+      }
+      return {
+        drawable: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => bitmap.close()
+      };
+    }
+
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Gagal memuat gambar.'));
+        el.src = url;
+      });
+      const imgCanvas = document.createElement('canvas');
+      imgCanvas.width = img.naturalWidth;
+      imgCanvas.height = img.naturalHeight;
+      imgCanvas.getContext('2d')?.drawImage(img, 0, 0);
+      return {
+        drawable: imgCanvas,
+        width: imgCanvas.width,
+        height: imgCanvas.height
+      };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   async function handleOpenGalleryItem(item: TimestampPhotoGalleryItem) {
     if (galleryBusyId) return;
     setGalleryBusyId(item.id);
@@ -911,46 +950,12 @@ export function TimestampCameraDialog({
         }
       }
 
-      if (typeof createImageBitmap === 'function') {
-        let bitmap: ImageBitmap;
-        try {
-          bitmap = await createImageBitmap(draft.file, { imageOrientation: 'from-image' });
-        } catch {
-          bitmap = await createImageBitmap(draft.file);
-        }
-        setCapturedSource((prev) => {
-          prev?.cleanup?.();
-          return {
-            drawable: bitmap,
-            width: bitmap.width,
-            height: bitmap.height,
-            cleanup: () => bitmap.close()
-          };
-        });
-        setSourceSize({ width: bitmap.width, height: bitmap.height });
-      } else {
-        const url = URL.createObjectURL(draft.file);
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const el = new Image();
-          el.onload = () => resolve(el);
-          el.onerror = () => reject(new Error('Gagal memuat gambar.'));
-          el.src = url;
-        });
-        const imgCanvas = document.createElement('canvas');
-        imgCanvas.width = img.naturalWidth;
-        imgCanvas.height = img.naturalHeight;
-        imgCanvas.getContext('2d')?.drawImage(img, 0, 0);
-        URL.revokeObjectURL(url);
-        setCapturedSource((prev) => {
-          prev?.cleanup?.();
-          return {
-            drawable: imgCanvas,
-            width: imgCanvas.width,
-            height: imgCanvas.height
-          };
-        });
-        setSourceSize({ width: imgCanvas.width, height: imgCanvas.height });
-      }
+      const decoded = await decodeImageToCapturedSource(draft.file);
+      setCapturedSource((prev) => {
+        prev?.cleanup?.();
+        return decoded;
+      });
+      setSourceSize({ width: decoded.width, height: decoded.height });
 
       setGallerySheetOpen(false);
       setActiveTab('content');
@@ -965,6 +970,53 @@ export function TimestampCameraDialog({
       onNotify(err instanceof Error ? err.message : 'Gagal membuka foto dari Galeri.');
     } finally {
       setGalleryBusyId(null);
+    }
+  }
+
+  async function handleImportPhoneGalleryFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const looksLikeImage =
+      file.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|bmp|gif)$/i.test(file.name);
+    if (!looksLikeImage) {
+      onNotify('Pilih file foto atau gambar dari galeri HP.');
+      return;
+    }
+
+    try {
+      if (!liveConfigBackupRef.current) {
+        liveConfigBackupRef.current = { ...configRef.current };
+      }
+      editingGalleryUriRef.current = null;
+      setIsEditingFromHistory(true);
+
+      const photoDate =
+        typeof file.lastModified === 'number' && file.lastModified > 0
+          ? new Date(file.lastModified)
+          : new Date();
+
+      setConfig((prev) => ({
+        ...prev,
+        clockMode: 'manual',
+        manualDate: toLocalDateInputValue(photoDate),
+        manualTime: toLocalTimeInputValue(photoDate)
+      }));
+
+      const decoded = await decodeImageToCapturedSource(file);
+      setCapturedSource((prev) => {
+        prev?.cleanup?.();
+        return decoded;
+      });
+      setSourceSize({ width: decoded.width, height: decoded.height });
+      setGallerySheetOpen(false);
+      setActiveTab('content');
+      setDrawerOpen(true);
+      onNotify('Foto dari galeri siap diedit — atur waktu, lokasi, atau gaya stamp.');
+    } catch (err) {
+      restoreLiveConfigIfEditing();
+      onNotify(err instanceof Error ? err.message : 'Gagal memuat foto dari galeri HP.');
     }
   }
 
@@ -1234,6 +1286,14 @@ export function TimestampCameraDialog({
         {/* Main Full-Bleed Camera & Preview Stage */}
         <div className="ts-stage-full">
           <video ref={videoRef} className="visually-hidden" playsInline muted />
+          <input
+            ref={galleryPickerInputRef}
+            type="file"
+            accept="image/*"
+            className="visually-hidden"
+            aria-label="Pilih foto dari galeri HP"
+            onChange={(e) => void handleImportPhoneGalleryFile(e)}
+          />
 
           {capturedSource || cameraState === 'live' ? (
             <div className="ts-canvas-frame">
@@ -1391,11 +1451,20 @@ export function TimestampCameraDialog({
                         className="ts-gallery-thumb"
                       />
                     ) : (
-                      <ImagePlus size={15} aria-hidden="true" />
+                      <Clock size={15} aria-hidden="true" />
                     )}
                     <span>
                       {savedGallery.length > 0 ? `Riwayat (${savedGallery.length})` : 'Riwayat'}
                     </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ts-hud-pill"
+                    onClick={() => galleryPickerInputRef.current?.click()}
+                    aria-label="Pilih dan edit foto dari galeri HP"
+                  >
+                    <ImagePlus size={15} aria-hidden="true" />
+                    <span>Galeri</span>
                   </button>
                 </div>
 
@@ -1445,21 +1514,39 @@ export function TimestampCameraDialog({
                     Tersimpan di Pictures/HayyanDrop ({savedGallery.length} foto)
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-icon"
-                  onClick={() => setGallerySheetOpen(false)}
-                  aria-label="Tutup riwayat timestamp"
-                >
-                  <X size={16} aria-hidden="true" />
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => galleryPickerInputRef.current?.click()}
+                  >
+                    <ImagePlus size={14} aria-hidden="true" />
+                    <span>Galeri HP</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-icon"
+                    onClick={() => setGallerySheetOpen(false)}
+                    aria-label="Tutup riwayat timestamp"
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </div>
               </div>
 
               {savedGallery.length === 0 ? (
                 <div className="ts-gallery-empty">
                   <p className="scanner-status-text">
-                    Belum ada foto di riwayat timestamp. Ambil foto dari kamera live lalu klik Simpan.
+                    Belum ada foto di riwayat timestamp. Ambil foto dari kamera live atau pilih foto dari galeri HP untuk diberi/diedit timestamp.
                   </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => galleryPickerInputRef.current?.click()}
+                  >
+                    <ImagePlus size={16} aria-hidden="true" />
+                    Pilih Foto dari Galeri HP
+                  </button>
                 </div>
               ) : (
               <div className="ts-gallery-grid">
