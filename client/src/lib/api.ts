@@ -105,6 +105,25 @@ export function buildHeaders(token: string | null, extra?: Record<string, string
   return headers;
 }
 
+export async function fetchWithTimeout(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs = 6000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Koneksi ke perangkat tujuan habis waktu (timeout). Pastikan satu Wi-Fi/Hotspot.');
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
 export async function fetchServerInfo(
   baseUrl: string,
   token: string | null,
@@ -117,7 +136,7 @@ export async function fetchServerInfo(
         platform: peerMeta.platform
       }).toString()}`
     : '';
-  const res = await fetch(`${baseUrl}/api/info${qs}`, {
+  const res = await fetchWithTimeout(`${baseUrl}/api/info${qs}`, {
     headers: buildHeaders(token)
   });
   if (!res.ok) {
@@ -132,7 +151,7 @@ export async function verifyPairingPin(
   deviceName: string,
   platform: string
 ): Promise<{ authorized: boolean; clientId: string; token: string }> {
-  const res = await fetch(`${baseUrl}/api/pair/verify`, {
+  const res = await fetchWithTimeout(`${baseUrl}/api/pair/verify`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pin, deviceName, platform })

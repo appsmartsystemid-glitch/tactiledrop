@@ -2501,7 +2501,11 @@ public class TactileLocalTransferPlugin extends Plugin {
                 NetworkInterface iface = interfaces.nextElement();
                 if (iface.isLoopback() || !iface.isUp()) continue;
                 String ifName = iface.getName() != null ? iface.getName().toLowerCase(Locale.ROOT) : "";
-                if (ifName.startsWith("tun") || ifName.startsWith("ppp") || ifName.startsWith("dummy")) {
+                if (ifName.startsWith("tun")
+                    || ifName.startsWith("ppp")
+                    || ifName.startsWith("dummy")
+                    || ifName.startsWith("v4-")
+                    || ifName.contains("clat")) {
                     continue;
                 }
 
@@ -2510,9 +2514,15 @@ public class TactileLocalTransferPlugin extends Plugin {
                     InetAddress addr = addrs.nextElement();
                     if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
                         String hostAddr = addr.getHostAddress();
-                        if (hostAddr == null) continue;
+                        if (hostAddr == null
+                            || hostAddr.startsWith("127.")
+                            || hostAddr.startsWith("169.254.")
+                            || hostAddr.startsWith("192.0.0.")
+                            || "0.0.0.0".equals(hostAddr)) {
+                            continue;
+                        }
                         int priority = scoreNetworkInterface(ifName, hostAddr);
-                        if (priority <= 4) {
+                        if (priority <= 3) {
                             entries.add(new LanEntry(
                                 hostAddr,
                                 iface.getDisplayName() != null ? iface.getDisplayName() : iface.getName(),
@@ -2537,18 +2547,21 @@ public class TactileLocalTransferPlugin extends Plugin {
     private int scoreNetworkInterface(String ifName, String ip) {
         boolean isCellular = ifName.contains("rmnet") || ifName.contains("ccmni") || ifName.contains("pdp");
         if (isCellular) return 5;
-        boolean isWifiOrAp =
-            ifName.startsWith("wlan")
-                || ifName.startsWith("ap")
+        boolean isPrivate = ip.startsWith("192.168.") || ip.startsWith("10.") || ip.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\..*");
+        boolean isHotspotAp =
+            ifName.startsWith("ap")
                 || ifName.startsWith("swlan")
+                || ifName.startsWith("uap")
                 || ifName.contains("softap")
                 || ifName.contains("rndis")
-                || ifName.contains("wifi");
-        boolean isPrivate = ip.startsWith("192.168.") || ip.startsWith("10.") || ip.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\..*");
-        if (isWifiOrAp && isPrivate) return 0;
-        if (isWifiOrAp) return 1;
+                || "wlan1".equals(ifName)
+                || "wlan2".equals(ifName);
+        boolean isWifiSta = ifName.startsWith("wlan") || ifName.contains("wifi");
+        if (isHotspotAp && isPrivate) return 0;
+        if (isWifiSta && isPrivate) return 1;
         if (isPrivate) return 2;
-        return 3;
+        if (isHotspotAp || isWifiSta) return 3;
+        return 4;
     }
 
     private List<InetAddress> getLanBroadcastAddresses() {

@@ -102,6 +102,7 @@ export interface OfflineQrPairingDependencies {
   saveHubUrl?: (hubUrl: string) => void;
   saveToken?: (token: string) => void;
   removeToken?: () => void;
+  onVerificationError?: (err: unknown) => void;
 }
 
 /**
@@ -129,7 +130,8 @@ export async function resolveOfflineQrPairing(
         autoPaired: true,
         pinRejected: false
       };
-    } catch {
+    } catch (err) {
+      deps.onVerificationError?.(err);
       removeToken();
       return {
         hubUrl: payload.hubUrl,

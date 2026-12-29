@@ -33,6 +33,8 @@ jobs:
         run: npm ci
 
       - name: Build HayyanDrop web bundle
+        env:
+          VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL }}
         run: npm run build --workspace=client
 
       - name: Sync Capacitor Android and native plugin
@@ -97,6 +99,8 @@ jobs:
         run: npm ci
 
       - name: Build HayyanDrop.exe and Smart-App-Control-friendly Portable bundle
+        env:
+          VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL }}
         run: |
           npm run build:exe
           node scripts/build-portable.mjs

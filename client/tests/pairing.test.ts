@@ -38,6 +38,7 @@ test('resolveOfflineQrPairing verifies embedded PIN and returns token before swi
 
 test('resolveOfflineQrPairing clears stale token and flags pinRejected when QR PIN fails', async () => {
   let removed = false;
+  let capturedError: unknown = null;
 
   const result = await resolveOfflineQrPairing(
     { kind: 'offline', hubUrl: 'http://192.168.1.5:4747', pin: '999999' },
@@ -49,6 +50,9 @@ test('resolveOfflineQrPairing clears stale token and flags pinRejected when QR P
       removeToken: () => {
         removed = true;
       },
+      onVerificationError: (err) => {
+        capturedError = err;
+      },
       verifyPin: async () => {
         throw new Error('PIN pairing salah.');
       }
@@ -56,6 +60,7 @@ test('resolveOfflineQrPairing clears stale token and flags pinRejected when QR P
   );
 
   assert.equal(removed, true);
+  assert.ok(capturedError instanceof Error);
   assert.deepEqual(result, {
     hubUrl: 'http://192.168.1.5:4747',
     token: null,

@@ -10,6 +10,7 @@ interface OnlinePanelProps {
   status: 'connecting' | 'connected' | 'disconnected';
   peers: OnlinePeer[];
   selectedPeerId: string | null;
+  localLanOrigin?: string | null;
   onSelectPeer: (peerId: string | null) => void;
   onJoinRoom: (roomCode: string) => void;
   onCreateNewRoom: () => void;
@@ -28,6 +29,7 @@ export function OnlinePanel({
   status,
   peers,
   selectedPeerId,
+  localLanOrigin,
   onSelectPeer,
   onJoinRoom,
   onCreateNewRoom,
@@ -42,17 +44,24 @@ export function OnlinePanel({
   )
     .trim()
     .replace(/\/+$/, '');
+  const safeLanOrigin =
+    localLanOrigin && !localLanOrigin.includes('127.0.0.1') && !localLanOrigin.includes('localhost')
+      ? localLanOrigin.replace(/\/+$/, '')
+      : '';
   const onlineQrPayload = publicAppUrl
     ? `${publicAppUrl}/?online=${roomCode}`
     : typeof window !== 'undefined' && window.location.protocol === 'https:'
       ? `${window.location.origin}/?online=${roomCode}`
-      : `hayyandrop://online?room=${roomCode}`;
+      : safeLanOrigin
+        ? `${safeLanOrigin}/?online=${roomCode}`
+        : `hayyandrop://online?room=${roomCode}`;
 
   useEffect(() => {
     let active = true;
     QRCode.toDataURL(onlineQrPayload, {
-      margin: 2,
-      width: 400,
+      margin: 4,
+      width: 480,
+      errorCorrectionLevel: 'M',
       color: { dark: '#111111', light: '#FFFFFF' }
     })
       .then((url) => {
@@ -180,7 +189,11 @@ export function OnlinePanel({
               Ruang Online
             </h2>
             <span className="panel-kicker">
-              Buka HayyanDrop di HP lalu Scan QR atau ketik kode
+              {onlineQrPayload.startsWith('https://')
+                ? 'Scan lewat Kamera HP, Google Lens, atau Scan QR HayyanDrop'
+                : onlineQrPayload.startsWith('http://')
+                  ? 'Scan lewat Kamera HP (satu Wi-Fi) atau Scan QR di APK HayyanDrop'
+                  : 'Buka HayyanDrop di HP lalu Scan QR atau ketik kode ruang'}
             </span>
           </div>
           <button

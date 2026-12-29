@@ -47,6 +47,7 @@ import {
   type ParsedJoinQrPayload
 } from './lib/format';
 import {
+  clearPersistedHubUrl,
   clearSessionToken,
   clearTokenForHub,
   loadTokenForHub,
@@ -256,6 +257,11 @@ export function App() {
   const transferModeRef = useRef(transferMode);
   transferModeRef.current = transferMode;
   const qrPairingRef = useRef(false);
+  const tokenRef = useRef<string | null>(token);
+  tokenRef.current = token;
+  const autoPinVerifyingRef = useRef<string | null>(null);
+  const autoFallbackDoneRef = useRef(false);
+  const manualNativeStopRef = useRef(false);
   const myNameRef = useRef(myName);
   myNameRef.current = myName;
   const initialSyncDoneRef = useRef(false);
@@ -289,11 +295,14 @@ export function App() {
 
   const startLocalApkReceiver = useCallback(
     async (silent = false) => {
+      manualNativeStopRef.current = false;
       const status = await startNativeHost(myNameRef.current);
       if (status?.running) {
         setNativeRunning(true);
         if (status.localIp) setNativeLocalIp(status.localIp);
         const localHub = `http://127.0.0.1:${status.port}`;
+        activeBaseUrlRef.current = localHub;
+        tokenRef.current = null;
         setBaseUrl(localHub);
         setHubUrlInput(localHub);
         setToken(null);
@@ -308,20 +317,22 @@ export function App() {
     [notify]
   );
 
-  const loadHub = useCallback(async () => {
+  const loadHub = useCallback(async (overrideToken?: string | null) => {
     const requestedBaseUrl = baseUrl;
     if (!requestedBaseUrl) {
       return;
     }
+    const activeToken = overrideToken !== undefined ? overrideToken : tokenRef.current;
 
     try {
-      const info = await fetchServerInfo(requestedBaseUrl, token, {
+      const info = await fetchServerInfo(requestedBaseUrl, activeToken, {
         clientId,
         name: myNameRef.current,
         platform: detectClientPlatform()
       });
       if (activeBaseUrlRef.current !== requestedBaseUrl) return;
-      if (info.hostToken && !token) {
+      if (info.hostToken && !activeToken) {
+        tokenRef.current = info.hostToken;
         setToken(info.hostToken);
         persistSessionToken(info.hostToken);
       }
@@ -366,9 +377,10 @@ export function App() {
         );
       }
 
-      const needsAuth = !info.isHost && info.requirePin && (info.authorized === false || !token);
+      const needsAuth = !info.isHost && info.requirePin && (info.authorized === false || !activeToken);
       if (needsAuth) {
-        if (token) {
+        if (activeToken) {
+          tokenRef.current = null;
           setToken(null);
           clearTokenForHub(requestedBaseUrl);
         }
@@ -377,6 +389,10 @@ export function App() {
         }
         const urlPin = new URLSearchParams(window.location.search).get('pin');
         if (urlPin) {
+          if (autoPinVerifyingRef.current === urlPin) {
+            return;
+          }
+          autoPinVerifyingRef.current = urlPin;
           try {
             const verified = await verifyPairingPin(
               requestedBaseUrl,
@@ -384,13 +400,18 @@ export function App() {
               myNameRef.current,
               detectClientPlatform()
             );
+            tokenRef.current = verified.token;
             setToken(verified.token);
-            persistSessionToken(verified.token);
+            persistTokenForHub(requestedBaseUrl, verified.token);
             window.history.replaceState({}, '', window.location.pathname);
             notify('Terhubung otomatis lewat QR Code!');
             return;
           } catch {
             // Fall back to manual PIN dialog
+          } finally {
+            if (autoPinVerifyingRef.current === urlPin) {
+              autoPinVerifyingRef.current = null;
+            }
           }
         }
         if (!scannerOpenRef.current && pinDialogRef.current && !pinDialogRef.current.open) {
@@ -399,6 +420,19 @@ export function App() {
       }
     } catch (err) {
       if (isNative) {
+        if (
+          !explicitRemoteConnectRef.current &&
+          !requestedBaseUrl.includes('127.0.0.1') &&
+          !autoFallbackDoneRef.current &&
+          !manualNativeStopRef.current
+        ) {
+          autoFallbackDoneRef.current = true;
+          clearPersistedHubUrl();
+          tokenRef.current = null;
+          setToken(null);
+          void startLocalApkReceiver(true);
+          return;
+        }
         if (explicitRemoteConnectRef.current) {
           explicitRemoteConnectRef.current = false;
           notify(`Gagal terhubung ke ${baseUrl}. Pastikan satu Wi-Fi/Hotspot atau gunakan Mode Online.`);
@@ -429,10 +463,10 @@ export function App() {
         notify(err instanceof Error ? err.message : 'Gagal terhubung ke server lokal.');
       }
     }
-  }, [baseUrl, clientId, isNative, notify, token]);
+  }, [baseUrl, clientId, isNative, notify, startLocalApkReceiver, token]);
 
   useEffect(() => {
-    loadHub();
+    void loadHub();
   }, [loadHub, hubRefreshTick]);
 
   useEffect(() => {
@@ -650,9 +684,19 @@ export function App() {
     });
 
     void getNativeStatus().then((st) => {
-      if (active && st?.running) {
+      if (!active) return;
+      if (st?.running) {
         setNativeRunning(true);
         if (st.localIp) setNativeLocalIp(st.localIp);
+        if (!activeBaseUrlRef.current && !manualNativeStopRef.current) {
+          void startLocalApkReceiver(true);
+        }
+      } else if (
+        transferModeRef.current === 'offline' &&
+        !activeBaseUrlRef.current &&
+        !manualNativeStopRef.current
+      ) {
+        void startLocalApkReceiver(true);
       }
     });
 
@@ -668,7 +712,14 @@ export function App() {
       removeShareListener?.();
       window.clearInterval(timer);
     };
-  }, [isNative, notify]);
+  }, [isNative, notify, startLocalApkReceiver]);
+
+  useEffect(() => {
+    if (!isNative || transferMode !== 'offline') return;
+    if (!baseUrl && !nativeRunning && !manualNativeStopRef.current) {
+      void startLocalApkReceiver(true);
+    }
+  }, [baseUrl, isNative, nativeRunning, startLocalApkReceiver, transferMode]);
 
   // Online Mode (Internet P2P + WSS signaling) lifecycle
   useEffect(() => {
@@ -782,12 +833,13 @@ export function App() {
     setPinError('');
     try {
       const res = await verifyPairingPin(baseUrl, pinInput, myName, detectClientPlatform());
+      tokenRef.current = res.token;
       setToken(res.token);
       persistTokenForHub(baseUrl, res.token);
       pinDialogRef.current?.close();
       setPinInput('');
       notify('Perangkat berhasil dipasangkan!');
-      await loadHub();
+      await loadHub(res.token);
     } catch (err) {
       setPinError(err instanceof Error ? err.message : 'PIN tidak cocok.');
     }
@@ -1142,10 +1194,12 @@ export function App() {
 
   async function handleToggleNativeHost() {
     if (nativeRunning) {
+      manualNativeStopRef.current = true;
       await stopNativeHost();
       setNativeRunning(false);
       if (baseUrl.includes('127.0.0.1')) {
         activeBaseUrlRef.current = '';
+        tokenRef.current = null;
         setBaseUrl('');
         setHubUrlInput('http://192.168.1.10:4747');
         setToken(null);
@@ -1233,14 +1287,28 @@ export function App() {
     }
 
     qrPairingRef.current = true;
+    notify(`Menghubungkan ke ${payload.hubUrl}...`);
+    let verificationError: unknown = null;
     try {
       const result = await resolveOfflineQrPairing(payload, {
         verifyPin: (hubUrl, pin) =>
-          verifyPairingPin(hubUrl, pin, myName, detectClientPlatform())
+          verifyPairingPin(hubUrl, pin, myName, detectClientPlatform()),
+        onVerificationError: (err) => {
+          verificationError = err;
+        }
       });
+
+      const verifMsg = verificationError instanceof Error ? verificationError.message : '';
+      const isPinMismatch = /pin/i.test(verifMsg);
+      if (result.pinRejected && verificationError && !isPinMismatch) {
+        clearPersistedHubUrl();
+        notify(verifMsg || `Tidak dapat terhubung ke ${result.hubUrl}. Pastikan satu Wi-Fi/Hotspot.`);
+        return;
+      }
 
       const needsExplicitReload = result.hubUrl === baseUrl && result.token === token;
       activeBaseUrlRef.current = result.hubUrl;
+      tokenRef.current = result.token;
       qrPairingRef.current = false;
 
       setTransferMode('offline');
@@ -1382,7 +1450,7 @@ export function App() {
       <header className="topbar">
         <div className="brand-lockup">
           <div className="brand-mark brand-mark-svg" aria-hidden="true">
-            <img src="/icon.svg" alt="" width={34} height={34} />
+            <img src="./icon.svg" alt="" width={34} height={34} />
           </div>
           <div className="brand-title-row">
             <h1 className="brand-title">HayyanDrop</h1>
@@ -1551,6 +1619,7 @@ export function App() {
               status={onlineStatus}
               peers={onlinePeers}
               selectedPeerId={onlineSelectedPeerId}
+              localLanOrigin={serverInfo?.lanAddresses?.[0]?.url ?? null}
               onSelectPeer={(peerId) => {
                 setOnlineSelectedPeerId(peerId);
                 selectTab('files');
@@ -1593,7 +1662,9 @@ export function App() {
                   setSelectedTarget(target);
                   selectTab('files');
                 }}
-                onRefresh={loadHub}
+                onRefresh={() => {
+                  void loadHub();
+                }}
                 onToggleNativeHost={handleToggleNativeHost}
                 onReturnToSelfHost={() => {
                   void startLocalApkReceiver(false);
@@ -1605,6 +1676,11 @@ export function App() {
                 pairingPin={serverInfo?.pairingPin}
                 requirePin={Boolean(serverInfo?.requirePin)}
                 isHost={Boolean(serverInfo?.isHost)}
+                isNativeApp={isNative}
+                nativeRunning={nativeRunning}
+                onStartNativeReceiver={() => {
+                  void startLocalApkReceiver(false);
+                }}
                 onTogglePinLock={handleTogglePinLock}
                 onNotify={notify}
               />

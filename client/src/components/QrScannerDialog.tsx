@@ -19,20 +19,39 @@ declare global {
   }
 }
 
+async function detectWithTimeout(
+  detector: BarcodeDetectorLike,
+  canvas: HTMLCanvasElement,
+  timeoutMs = 120
+): Promise<{ ok: boolean; value: string | null }> {
+  let timer: number | null = null;
+  try {
+    const results = await Promise.race([
+      detector.detect(canvas),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(new Error('BarcodeDetector timeout')), timeoutMs);
+      })
+    ]);
+    const hit = results.find((item) => typeof item.rawValue === 'string' && item.rawValue.trim());
+    return { ok: true, value: hit?.rawValue?.trim() || null };
+  } catch {
+    return { ok: false, value: null };
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+  }
+}
+
 async function decodeQrFromCanvas(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
   detector: BarcodeDetectorLike | null,
-  attemptBoth = true
+  attemptBoth = true,
+  onDetectorFailed?: () => void
 ): Promise<string | null> {
   if (detector) {
-    try {
-      const results = await detector.detect(canvas);
-      const hit = results.find((item) => typeof item.rawValue === 'string' && item.rawValue.trim());
-      if (hit?.rawValue) return hit.rawValue.trim();
-    } catch {
-      // Fall back to jsQR
-    }
+    const detected = await detectWithTimeout(detector, canvas);
+    if (detected.value) return detected.value;
+    if (!detected.ok) onDetectorFailed?.();
   }
 
   const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -93,10 +112,13 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
     let scanTimer: number | null = null;
     let scanningFrame = false;
 
-    const detector =
+    let detector: BarcodeDetectorLike | null =
       typeof window !== 'undefined' && typeof window.BarcodeDetector === 'function'
         ? new window.BarcodeDetector({ formats: ['qr_code'] })
         : null;
+    const disableDetector = () => {
+      detector = null;
+    };
 
     if (!canvasRef.current) {
       canvasRef.current = document.createElement('canvas');
@@ -123,8 +145,8 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: 'environment' },
-            width: { ideal: 1280 },
-            height: { ideal: 720 }
+            width: { ideal: 1920 },
+            height: { ideal: 1080 }
           },
           audio: false
         });
@@ -132,6 +154,17 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
         if (cancelled) {
           for (const track of stream.getTracks()) track.stop();
           return;
+        }
+
+        const [videoTrack] = stream.getVideoTracks();
+        if (videoTrack && typeof videoTrack.applyConstraints === 'function') {
+          try {
+            await videoTrack.applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet]
+            });
+          } catch {
+            // Device does not expose manual continuous focus constraint
+          }
         }
 
         streamRef.current = stream;
@@ -152,15 +185,31 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
 
           scanningFrame = true;
           try {
-            const maxDim = 960;
-            const scale = Math.min(1, maxDim / Math.max(v.videoWidth, v.videoHeight));
-            canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
-            canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
             const ctx = canvas.getContext('2d', { willReadFrequently: true });
             if (!ctx) return;
 
-            ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-            const raw = await decodeQrFromCanvas(canvas, ctx, detector, true);
+            // Pass 1: Center 68% square ROI crop matching the reticle for sharp screen QR decoding
+            const minSide = Math.min(v.videoWidth, v.videoHeight);
+            const cropSize = Math.max(1, Math.round(minSide * 0.68));
+            const cropX = Math.max(0, Math.round((v.videoWidth - cropSize) / 2));
+            const cropY = Math.max(0, Math.round((v.videoHeight - cropSize) / 2));
+            const roiDim = Math.min(720, cropSize);
+            canvas.width = roiDim;
+            canvas.height = roiDim;
+            ctx.drawImage(v, cropX, cropY, cropSize, cropSize, 0, 0, roiDim, roiDim);
+
+            let raw = await decodeQrFromCanvas(canvas, ctx, detector, true, disableDetector);
+
+            // Pass 2: Full frame fallback when QR fills more or sits slightly off-center
+            if (!raw) {
+              const maxDim = 960;
+              const scale = Math.min(1, maxDim / Math.max(v.videoWidth, v.videoHeight));
+              canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
+              canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
+              ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+              raw = await decodeQrFromCanvas(canvas, ctx, detector, true, disableDetector);
+            }
+
             if (!raw) return;
 
             const parsed = parseJoinQrPayload(raw);
@@ -174,7 +223,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
           } finally {
             scanningFrame = false;
           }
-        }, 180);
+        }, 160);
       } catch (err) {
         if (cancelled) return;
         setCameraState('fallback');

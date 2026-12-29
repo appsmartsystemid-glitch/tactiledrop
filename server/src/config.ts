@@ -210,7 +210,9 @@ export function loadConfig(): ServerConfig {
 }
 
 function isVirtualAdapter(name: string): boolean {
-  return /virtual|vmware|vbox|hyper-v|vethernet|docker|wsl|tailscale|loopback/i.test(name);
+  return /virtual|vmware|vbox|hyper-v|vethernet|docker|wsl|tailscale|loopback|wireguard|zerotier|openvpn|hamachi|radmin|clash|mihomo|wintun|utun|npcap|bluetooth|\btap\b|\btun\b/i.test(
+    name
+  );
 }
 
 function isPrivateLanIp(ip: string): boolean {
@@ -229,7 +231,8 @@ export function getLanAddresses(port: number): NetworkAddress[] {
     if (!entries) continue;
     for (const entry of entries) {
       if (entry.family !== 'IPv4' || entry.internal) continue;
-      let priority = 3;
+      const isLinkLocal = entry.address.startsWith('169.254.');
+      let priority = isLinkLocal ? 4 : 3;
       if (isPrivateLanIp(entry.address) && !isVirtualAdapter(interfaceName)) {
         priority = /wi-?fi|wlan|wireless/i.test(interfaceName) ? 0 : 1;
       } else if (isPrivateLanIp(entry.address)) {

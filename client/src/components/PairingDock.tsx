@@ -9,6 +9,9 @@ interface PairingDockProps {
   pairingPin?: string;
   requirePin: boolean;
   isHost: boolean;
+  isNativeApp?: boolean;
+  nativeRunning?: boolean;
+  onStartNativeReceiver?: () => void;
   onTogglePinLock: () => void;
   onNotify: (msg: string) => void;
 }
@@ -18,6 +21,9 @@ export function PairingDock({
   pairingPin,
   requirePin,
   isHost,
+  isNativeApp = false,
+  nativeRunning = false,
+  onStartNativeReceiver,
   onTogglePinLock,
   onNotify
 }: PairingDockProps) {
@@ -37,8 +43,9 @@ export function PairingDock({
     }
     let active = true;
     QRCode.toDataURL(joinUrl, {
-      margin: 2,
-      width: 400,
+      margin: 4,
+      width: 480,
+      errorCorrectionLevel: 'M',
       color: { dark: '#111111', light: '#FFFFFF' }
     })
       .then((url) => {
@@ -73,8 +80,22 @@ export function PairingDock({
           Scan QR dari HP Lain
         </h2>
         <p className="panel-kicker" style={{ margin: '8px 0 0' }}>
-          Nyalakan Wi-Fi atau Hotspot untuk membuat QR Offline, atau gunakan Mode Online di atas.
+          {isNativeApp && !nativeRunning
+            ? 'Nyalakan Receiver HP dan sambungkan Wi-Fi atau Hotspot untuk membuat QR Offline.'
+            : 'Nyalakan Wi-Fi atau Hotspot untuk membuat QR Offline, atau gunakan Mode Online di atas.'}
         </p>
+        {isNativeApp && !nativeRunning && onStartNativeReceiver && (
+          <div style={{ marginTop: '10px' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={onStartNativeReceiver}
+            >
+              <QrCode size={14} aria-hidden="true" />
+              Nyalakan Receiver &amp; Buat QR
+            </button>
+          </div>
+        )}
       </div>
     );
   }
