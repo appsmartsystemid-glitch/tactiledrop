@@ -33,15 +33,10 @@ import android.util.Base64;
 import android.util.Size;
 import android.view.OrientationEventListener;
 import android.view.Surface;
-import android.view.View;
-import android.view.Window;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -1181,7 +1176,6 @@ public class TactileLocalTransferPlugin extends Plugin {
                     savedRequestedOrientation = activity.getRequestedOrientation();
                 }
                 activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-                applyImmersiveSystemBars(activity, true);
             }
 
             final AtomicBoolean callResolved = new AtomicBoolean(false);
@@ -1281,54 +1275,16 @@ public class TactileLocalTransferPlugin extends Plugin {
         } catch (Exception ignored) {}
         lastEmittedRelativeCW = -1;
 
-        if (restoreActivityOrientation) {
+        if (restoreActivityOrientation && savedRequestedOrientation != null) {
+            int prevOrientation = savedRequestedOrientation;
+            savedRequestedOrientation = null;
             try {
                 Activity activity = getActivity();
                 if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
-                    applyImmersiveSystemBars(activity, false);
-                    if (savedRequestedOrientation != null) {
-                        int prevOrientation = savedRequestedOrientation;
-                        savedRequestedOrientation = null;
-                        activity.setRequestedOrientation(prevOrientation);
-                    }
+                    activity.setRequestedOrientation(prevOrientation);
                 }
             } catch (Exception ignored) {}
         }
-    }
-
-    private void applyImmersiveSystemBars(Activity activity, boolean enabled) {
-        try {
-            Window window = activity.getWindow();
-            if (window == null) return;
-            View decor = window.getDecorView();
-            if (decor == null) return;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                WindowInsetsControllerCompat controller =
-                    WindowCompat.getInsetsController(window, decor);
-                if (controller != null) {
-                    if (enabled) {
-                        controller.setSystemBarsBehavior(
-                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                        );
-                        controller.hide(WindowInsetsCompat.Type.systemBars());
-                    } else {
-                        controller.show(WindowInsetsCompat.Type.systemBars());
-                    }
-                }
-            } else {
-                @SuppressWarnings("deprecation")
-                int flags = enabled
-                    ? (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                        | View.SYSTEM_UI_FLAG_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
-                    : View.SYSTEM_UI_FLAG_VISIBLE;
-                //noinspection deprecation
-                decor.setSystemUiVisibility(flags);
-            }
-        } catch (Throwable ignored) {}
     }
 
     private int getScreenRotationCW() {
