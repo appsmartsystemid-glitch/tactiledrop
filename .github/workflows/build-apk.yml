@@ -8,6 +8,9 @@ on:
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_VERSION_CODE: ${{ github.run_number }}
+      ANDROID_VERSION_NAME: 1.0.${{ github.run_number }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -64,7 +67,7 @@ jobs:
             echo "ANDROID_KEYSTORE_BASE64 secret belum diset — melewati build release."
             exit 0
           fi
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$ANDROID_KEYSTORE_PATH"
           ./gradlew assembleRelease
           REL_PATH=$(find app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
           cp "$REL_PATH" ../dist-apk/HayyanDrop-release.apk

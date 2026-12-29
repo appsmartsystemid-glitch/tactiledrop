@@ -7,8 +7,9 @@ android {
         applicationId "id.tactiledrop.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        def envVersionCode = System.getenv("ANDROID_VERSION_CODE")
+        versionCode (envVersionCode && envVersionCode.isInteger() ? envVersionCode.toInteger() : 2)
+        versionName (System.getenv("ANDROID_VERSION_NAME") ?: "1.1")
         setProperty("archivesBaseName", "TactileDrop")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
