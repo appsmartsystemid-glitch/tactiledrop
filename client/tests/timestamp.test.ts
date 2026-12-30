@@ -84,10 +84,75 @@ test('computeTargetDimensions handles presets, aspect ratio cover crops, and cus
   );
   assert.equal(explicitWins.width, 1280);
   assert.equal(explicitWins.height, 960);
+
+  // Auto aspect ratio: portrait -> 9:16, landscape -> 16:9 (ignoring stage override)
+  const autoPortrait = computeTargetDimensions(
+    1080,
+    1440,
+    {
+      resolutionPreset: 'fhd1080',
+      customWidth: 1000,
+      customHeight: 1000,
+      aspectRatio: 'auto'
+    },
+    null,
+    false
+  );
+  assert.equal(autoPortrait.width, 1080);
+  assert.equal(autoPortrait.height, 1920);
+
+  const autoLandscape = computeTargetDimensions(
+    1440,
+    1080,
+    {
+      resolutionPreset: 'fhd1080',
+      customWidth: 1000,
+      customHeight: 1000,
+      aspectRatio: 'auto'
+    },
+    2.16,
+    false
+  );
+  assert.equal(autoLandscape.width, 1920);
+  assert.equal(autoLandscape.height, 1080);
+
+  // Auto aspect ratio when editing gallery photo: follows original gallery photo ratio
+  const autoGallerySquare = computeTargetDimensions(
+    1200,
+    1200,
+    {
+      resolutionPreset: 'fhd1080',
+      customWidth: 1000,
+      customHeight: 1000,
+      aspectRatio: 'auto'
+    },
+    null,
+    true
+  );
+  assert.equal(autoGallerySquare.width, 1920);
+  assert.equal(autoGallerySquare.height, 1920);
+  assert.equal(autoGallerySquare.sw, 1200);
+  assert.equal(autoGallerySquare.sh, 1200);
+
+  const autoGalleryFourThree = computeTargetDimensions(
+    1200,
+    1600,
+    {
+      resolutionPreset: 'fhd1080',
+      customWidth: 1000,
+      customHeight: 1000,
+      aspectRatio: 'auto'
+    },
+    null,
+    true
+  );
+  assert.equal(autoGalleryFourThree.width, 1440);
+  assert.equal(autoGalleryFourThree.height, 1920);
 });
 
 test('formatTimestampParts formats manual date, time, location, coordinates, and custom notes', () => {
   const cfg = createDefaultTimestampConfig(new Date(2026, 11, 27, 16, 13, 40));
+  assert.equal(cfg.aspectRatio, 'auto');
   cfg.clockMode = 'manual';
   cfg.manualDate = '2026-12-27';
   cfg.manualTime = '09:05:07';

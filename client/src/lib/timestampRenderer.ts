@@ -5,7 +5,7 @@ import {
 } from './geoMap';
 
 export type ResolutionPresetId = 'original' | 'uhd4k' | 'fhd1080' | 'hd720' | 'sd480' | 'custom';
-export type AspectRatioId = 'source' | '16:9' | '4:3' | '1:1' | '9:16' | '3:4';
+export type AspectRatioId = 'auto' | 'source' | '16:9' | '4:3' | '1:1' | '9:16' | '3:4';
 export type StampPosition =
   | 'bottom-left'
   | 'bottom-right'
@@ -135,6 +135,7 @@ export const RESOLUTION_PRESETS: Array<{
 ];
 
 export const ASPECT_RATIOS: Array<{ id: AspectRatioId; label: string; ratio: number | null }> = [
+  { id: 'auto', label: 'Auto', ratio: null },
   { id: 'source', label: 'Asli', ratio: null },
   { id: '16:9', label: '16:9', ratio: 16 / 9 },
   { id: '4:3', label: '4:3', ratio: 4 / 3 },
@@ -160,7 +161,7 @@ export function createDefaultTimestampConfig(now = new Date()): TimestampConfig 
     resolutionPreset: 'fhd1080',
     customWidth: 1600,
     customHeight: 1200,
-    aspectRatio: 'source',
+    aspectRatio: 'auto',
     textScale: 1,
     stampPosition: 'bottom-left',
     stampTheme: 'industrial',
@@ -374,7 +375,8 @@ export function computeTargetDimensions(
   srcWidth: number,
   srcHeight: number,
   config: Pick<TimestampConfig, 'resolutionPreset' | 'customWidth' | 'customHeight' | 'aspectRatio'>,
-  targetAspectRatioOverride?: number | null
+  targetAspectRatioOverride?: number | null,
+  autoPreferSourceRatio = false
 ): TargetDimensions {
   const safeSrcW = Math.max(1, Math.round(srcWidth));
   const safeSrcH = Math.max(1, Math.round(srcHeight));
@@ -407,7 +409,16 @@ export function computeTargetDimensions(
     targetAspectRatioOverride < 5
       ? targetAspectRatioOverride
       : null;
-  const targetRatio = aspectEntry?.ratio ?? validOverride ?? srcRatio;
+  let targetRatio: number;
+  if (config.aspectRatio === 'auto') {
+    targetRatio = autoPreferSourceRatio
+      ? srcRatio
+      : srcRatio >= 1
+        ? 16 / 9
+        : 9 / 16;
+  } else {
+    targetRatio = aspectEntry?.ratio ?? validOverride ?? srcRatio;
+  }
 
   let sx = 0;
   let sy = 0;

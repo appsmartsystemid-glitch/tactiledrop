@@ -84,6 +84,7 @@ interface CapturedSource {
   width: number;
   height: number;
   aspectRatioOverride?: number | null;
+  fromGallery?: boolean;
   cleanup?: () => void;
 }
 
@@ -738,7 +739,8 @@ export function TimestampCameraDialog({
       capturedSource.width,
       capturedSource.height,
       config,
-      capturedSource.aspectRatioOverride
+      capturedSource.aspectRatioOverride,
+      Boolean(capturedSource.fromGallery)
     );
     const previewScale = Math.min(1, 1280 / Math.max(fullDims.width, fullDims.height));
     const pW = Math.max(160, Math.round(fullDims.width * previewScale));
@@ -890,7 +892,8 @@ export function TimestampCameraDialog({
         capturedSource?.width ?? sourceSize.width,
         capturedSource?.height ?? sourceSize.height,
         config,
-        activeAspectOverride
+        activeAspectOverride,
+        Boolean(capturedSource?.fromGallery)
       ),
     [activeAspectOverride, capturedSource, config, sourceSize]
   );
@@ -976,7 +979,8 @@ export function TimestampCameraDialog({
       capturedSource.width,
       capturedSource.height,
       config,
-      capturedSource.aspectRatioOverride
+      capturedSource.aspectRatioOverride,
+      Boolean(capturedSource.fromGallery)
     );
     const rawCanvas = document.createElement('canvas');
     rawCanvas.width = dims.width;
@@ -1147,7 +1151,7 @@ export function TimestampCameraDialog({
       const decoded = await decodeImageToCapturedSource(draft.file);
       setCapturedSource((prev) => {
         prev?.cleanup?.();
-        return decoded;
+        return { ...decoded, fromGallery: true };
       });
       setSourceSize({ width: decoded.width, height: decoded.height });
 
@@ -1201,7 +1205,7 @@ export function TimestampCameraDialog({
       const decoded = await decodeImageToCapturedSource(file);
       setCapturedSource((prev) => {
         prev?.cleanup?.();
-        return decoded;
+        return { ...decoded, fromGallery: true };
       });
       setSourceSize({ width: decoded.width, height: decoded.height });
       setGallerySheetOpen(false);
