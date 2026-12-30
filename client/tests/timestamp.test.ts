@@ -52,6 +52,38 @@ test('computeTargetDimensions handles presets, aspect ratio cover crops, and cus
   });
   assert.equal(custom.width, 2400);
   assert.equal(custom.height, 900);
+
+  // Landscape full-screen stage override applies when aspectRatio is 'source',
+  // while explicit aspect ratios still win over the stage override.
+  const landscapeFill = computeTargetDimensions(
+    1280,
+    720,
+    {
+      resolutionPreset: 'fhd1080',
+      customWidth: 1000,
+      customHeight: 1000,
+      aspectRatio: 'source'
+    },
+    2.16
+  );
+  assert.equal(landscapeFill.width, 1920);
+  assert.equal(landscapeFill.height, 890);
+  assert.equal(landscapeFill.sw, 1280);
+  assert.ok(landscapeFill.sh < 720);
+
+  const explicitWins = computeTargetDimensions(
+    1280,
+    720,
+    {
+      resolutionPreset: 'hd720',
+      customWidth: 1000,
+      customHeight: 1000,
+      aspectRatio: '4:3'
+    },
+    2.16
+  );
+  assert.equal(explicitWins.width, 1280);
+  assert.equal(explicitWins.height, 960);
 });
 
 test('formatTimestampParts formats manual date, time, location, coordinates, and custom notes', () => {

@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
+import { useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Copy, QrCode, ShieldCheck } from 'lucide-react';
 import type { LanAddress } from '../lib/api';
 import { copyTextSafely } from '../lib/format';
+import { QrCodeBox } from './QrCodeBox';
 
 interface PairingDockProps {
   lanAddresses: LanAddress[];
@@ -28,36 +28,12 @@ export function PairingDock({
   onNotify
 }: PairingDockProps) {
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [qrDataUrl, setQrDataUrl] = useState('');
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [clientExpanded, setClientExpanded] = useState(false);
 
   const activeLan = lanAddresses[selectedIdx] ?? lanAddresses[0];
   const joinUrl = activeLan?.joinUrl ?? '';
   const shouldRenderQrCard = (isHost || clientExpanded) && Boolean(joinUrl);
-
-  useEffect(() => {
-    if (!shouldRenderQrCard || !joinUrl) {
-      setQrDataUrl('');
-      return;
-    }
-    let active = true;
-    QRCode.toDataURL(joinUrl, {
-      margin: 4,
-      width: 480,
-      errorCorrectionLevel: 'M',
-      color: { dark: '#111111', light: '#FFFFFF' }
-    })
-      .then((url) => {
-        if (active) setQrDataUrl(url);
-      })
-      .catch(() => {
-        if (active) setQrDataUrl('');
-      });
-    return () => {
-      active = false;
-    };
-  }, [joinUrl, shouldRenderQrCard]);
 
   async function handleCopyUrl() {
     if (!joinUrl) return;
@@ -119,13 +95,11 @@ export function PairingDock({
         {shouldRenderQrCard && (
           <div className="qr-card" style={{ marginTop: '10px' }} aria-labelledby="qr-heading">
             <div className="qr-dock">
-              <div className="qr-frame">
-                {qrDataUrl ? (
-                  <img src={qrDataUrl} alt={`QR Code koneksi lokal untuk ${joinUrl}`} />
-                ) : (
-                  <span className="panel-kicker">Membuat QR...</span>
-                )}
-              </div>
+              <QrCodeBox
+                value={joinUrl}
+                alt={`QR Code koneksi lokal untuk ${joinUrl}`}
+                caption={joinUrl}
+              />
               <div className="qr-info">
                 <div className="panel-kicker mono qr-url-text">{joinUrl}</div>
                 <button type="button" className="btn btn-subtle btn-sm" onClick={handleCopyUrl}>
@@ -182,13 +156,11 @@ export function PairingDock({
       </div>
 
       <div className="qr-dock">
-        <div className="qr-frame">
-          {qrDataUrl ? (
-            <img src={qrDataUrl} alt={`QR Code koneksi lokal untuk ${joinUrl}`} />
-          ) : (
-            <span className="panel-kicker">Membuat QR...</span>
-          )}
-        </div>
+        <QrCodeBox
+          value={joinUrl}
+          alt={`QR Code koneksi lokal untuk ${joinUrl}`}
+          caption={joinUrl}
+        />
 
         <div className="qr-info">
           {pairingPin && requirePin && (

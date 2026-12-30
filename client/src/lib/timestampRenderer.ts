@@ -373,7 +373,8 @@ export function computeOrientedDimensions(
 export function computeTargetDimensions(
   srcWidth: number,
   srcHeight: number,
-  config: Pick<TimestampConfig, 'resolutionPreset' | 'customWidth' | 'customHeight' | 'aspectRatio'>
+  config: Pick<TimestampConfig, 'resolutionPreset' | 'customWidth' | 'customHeight' | 'aspectRatio'>,
+  targetAspectRatioOverride?: number | null
 ): TargetDimensions {
   const safeSrcW = Math.max(1, Math.round(srcWidth));
   const safeSrcH = Math.max(1, Math.round(srcHeight));
@@ -399,7 +400,14 @@ export function computeTargetDimensions(
   }
 
   const aspectEntry = ASPECT_RATIOS.find((a) => a.id === config.aspectRatio);
-  const targetRatio = aspectEntry?.ratio ?? srcRatio;
+  const validOverride =
+    typeof targetAspectRatioOverride === 'number' &&
+    Number.isFinite(targetAspectRatioOverride) &&
+    targetAspectRatioOverride > 0.2 &&
+    targetAspectRatioOverride < 5
+      ? targetAspectRatioOverride
+      : null;
+  const targetRatio = aspectEntry?.ratio ?? validOverride ?? srcRatio;
 
   let sx = 0;
   let sy = 0;

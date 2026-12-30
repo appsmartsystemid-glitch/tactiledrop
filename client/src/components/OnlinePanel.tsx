@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
+import { useState } from 'react';
 import { Check, Copy, Globe, Laptop, RefreshCw, Share2, Smartphone, Users } from 'lucide-react';
 import type { OnlinePeer } from '../lib/onlineBridge';
 import { copyTextSafely, formatOnlineRoomInviteText, normalizeRoomCode } from '../lib/format';
 import { shareTextToWhatsApp } from '../lib/nativeBridge';
+import { QrCodeBox } from './QrCodeBox';
 
 interface OnlinePanelProps {
   roomCode: string;
@@ -36,7 +36,6 @@ export function OnlinePanel({
   onNotify
 }: OnlinePanelProps) {
   const [joinDraft, setJoinDraft] = useState('');
-  const [qrDataUrl, setQrDataUrl] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
 
   const publicAppUrl = (
@@ -55,25 +54,6 @@ export function OnlinePanel({
       : safeLanOrigin
         ? `${safeLanOrigin}/?online=${roomCode}`
         : `hayyandrop://online?room=${roomCode}`;
-
-  useEffect(() => {
-    let active = true;
-    QRCode.toDataURL(onlineQrPayload, {
-      margin: 4,
-      width: 480,
-      errorCorrectionLevel: 'M',
-      color: { dark: '#111111', light: '#FFFFFF' }
-    })
-      .then((url) => {
-        if (active) setQrDataUrl(url);
-      })
-      .catch(() => {
-        if (active) setQrDataUrl('');
-      });
-    return () => {
-      active = false;
-    };
-  }, [onlineQrPayload]);
 
   async function handleCopyCode() {
     const ok = await copyTextSafely(roomCode);
@@ -208,13 +188,11 @@ export function OnlinePanel({
         </div>
 
         <div className="qr-dock">
-          <div className="qr-frame">
-            {qrDataUrl ? (
-              <img src={qrDataUrl} alt={`QR Ruang Online ${roomCode}`} />
-            ) : (
-              <span className="panel-kicker">Membuat QR...</span>
-            )}
-          </div>
+          <QrCodeBox
+            value={onlineQrPayload}
+            alt={`QR Ruang Online ${roomCode}`}
+            caption={`Kode Ruang: ${roomCode}`}
+          />
 
           <div className="qr-info">
             <div className="panel-kicker">Kode Ruang</div>

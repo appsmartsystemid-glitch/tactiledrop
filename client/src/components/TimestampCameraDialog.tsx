@@ -83,6 +83,7 @@ interface CapturedSource {
   drawable: HTMLCanvasElement | ImageBitmap;
   width: number;
   height: number;
+  aspectRatioOverride?: number | null;
   cleanup?: () => void;
 }
 
@@ -192,6 +193,49 @@ function isCompactLandscapeViewport(): boolean {
   return window.innerWidth > window.innerHeight && window.innerHeight <= 620;
 }
 
+function waitForVideoFrame(video: HTMLVideoElement, timeoutMs = 2000): Promise<boolean> {
+  if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+    return Promise.resolve(true);
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let rafId = 0;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      video.removeEventListener('loadeddata', check);
+      video.removeEventListener('canplay', check);
+      video.removeEventListener('playing', check);
+      video.removeEventListener('resize', check);
+      resolve(ok);
+    };
+    const check = () => {
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        finish(true);
+      }
+    };
+    const poll = () => {
+      if (settled) return;
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        finish(true);
+        return;
+      }
+      rafId = window.requestAnimationFrame(poll);
+    };
+    video.addEventListener('loadeddata', check);
+    video.addEventListener('canplay', check);
+    video.addEventListener('playing', check);
+    video.addEventListener('resize', check);
+    rafId = window.requestAnimationFrame(poll);
+    const timer = window.setTimeout(
+      () => finish(video.videoWidth > 0 && video.videoHeight > 0),
+      timeoutMs
+    );
+  });
+}
+
 export function TimestampCameraDialog({
   open,
   targetName,
@@ -201,10 +245,12 @@ export function TimestampCameraDialog({
 }: TimestampCameraDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasFrameRef = useRef<HTMLDivElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const orientedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const galleryPickerInputRef = useRef<HTMLInputElement>(null);
+  const stageSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
 
   const [config, setConfig] = useState<TimestampConfig>(() => ({
     ...loadTimestampConfig(),
@@ -244,6 +290,10 @@ export function TimestampCameraDialog({
     : relativeRotationCW;
   const isVirtualLandscape = effectiveRotationCW === 90 || effectiveRotationCW === 270;
   const isLandscapeLayout = viewportLandscapeCompact || isVirtualLandscape;
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0
+  });
 
   const configRef = useRef(config);
   configRef.current = config;
@@ -251,6 +301,8 @@ export function TimestampCameraDialog({
   facingModeRef.current = facingMode;
   const rotationRef = useRef<RelativeRotationCW>(effectiveRotationCW);
   rotationRef.current = effectiveRotationCW;
+  const isLandscapeRef = useRef(isLandscapeLayout);
+  isLandscapeRef.current = isLandscapeLayout;
   const miniMapRef = useRef<HTMLCanvasElement | null>(miniMapCanvas);
   miniMapRef.current = miniMapCanvas;
   const autoLocatedSessionRef = useRef(false);
@@ -416,8 +468,12 @@ export function TimestampCameraDialog({
 
     let stopOrientation: (() => void) | null = null;
     let active = true;
+    let readyFallbackTimer: number | null = null;
     if (isNative) {
       setOrientationReady(false);
+      readyFallbackTimer = window.setTimeout(() => {
+        if (active) setOrientationReady(true);
+      }, 700);
       void watchNativeOrientation((rot) => {
         if (active) setRelativeRotationCW(rot);
       })
@@ -426,6 +482,10 @@ export function TimestampCameraDialog({
           else unsub();
         })
         .finally(() => {
+          if (readyFallbackTimer !== null) {
+            window.clearTimeout(readyFallbackTimer);
+            readyFallbackTimer = null;
+          }
           if (active) setOrientationReady(true);
         });
     } else {
@@ -434,11 +494,68 @@ export function TimestampCameraDialog({
 
     return () => {
       active = false;
+      if (readyFallbackTimer !== null) window.clearTimeout(readyFallbackTimer);
       window.removeEventListener('resize', updateViewportLayout);
       window.removeEventListener('orientationchange', updateViewportLayout);
       stopOrientation?.();
     };
   }, [isNative, open]);
+
+  // Keep virtual-rotation viewport CSS vars & live canvas stage size synced in real time
+  useEffect(() => {
+    if (!open) return;
+    const dialog = dialogRef.current;
+    const frameEl = canvasFrameRef.current;
+
+    const syncDimensions = () => {
+      if (dialog) {
+        const vw = dialog.clientWidth || window.innerWidth;
+        const vh = dialog.clientHeight || window.innerHeight;
+        if (vw > 0 && vh > 0) {
+          dialog.style.setProperty('--ts-vw', `${vw}px`);
+          dialog.style.setProperty('--ts-vh', `${vh}px`);
+        }
+      }
+      if (frameEl && frameEl.clientWidth > 0 && frameEl.clientHeight > 0) {
+        const next = { width: frameEl.clientWidth, height: frameEl.clientHeight };
+        if (
+          stageSizeRef.current.width !== next.width ||
+          stageSizeRef.current.height !== next.height
+        ) {
+          stageSizeRef.current = next;
+          setStageSize(next);
+        }
+      } else if (dialog) {
+        const vw = dialog.clientWidth || window.innerWidth;
+        const vh = dialog.clientHeight || window.innerHeight;
+        const fallback = isVirtualLandscape
+          ? { width: vh, height: vw }
+          : { width: vw, height: vh };
+        if (
+          fallback.width > 0 &&
+          fallback.height > 0 &&
+          (stageSizeRef.current.width !== fallback.width ||
+            stageSizeRef.current.height !== fallback.height)
+        ) {
+          stageSizeRef.current = fallback;
+          setStageSize(fallback);
+        }
+      }
+    };
+
+    syncDimensions();
+    const ro =
+      typeof ResizeObserver === 'function' ? new ResizeObserver(() => syncDimensions()) : null;
+    if (ro) {
+      if (dialog) ro.observe(dialog);
+      if (frameEl) ro.observe(frameEl);
+    }
+    window.addEventListener('resize', syncDimensions);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncDimensions);
+    };
+  }, [open, cameraState, capturedSource, drawerOpen, isVirtualLandscape]);
 
   // Load CORS-safe OpenStreetMap mini-map tile patch whenever coordinates or zoom change
   useEffect(() => {
@@ -547,12 +664,32 @@ export function TimestampCameraDialog({
         const video = videoRef.current;
         if (!video) return;
         video.srcObject = stream;
-        await video.play();
+        try {
+          await video.play();
+        } catch {
+          // Some WebViews start playback automatically via autoPlay once metadata arrives
+        }
+        const gotFrame = await waitForVideoFrame(video, 2200);
         if (cancelled) return;
 
-        if (video.videoWidth > 0 && video.videoHeight > 0) {
-          setSourceSize({ width: video.videoWidth, height: video.videoHeight });
+        if (!gotFrame || video.videoWidth <= 0 || video.videoHeight <= 0) {
+          stopStream();
+          setCameraState('fallback');
+          setCameraMessage('Kamera terbuka namun belum mengirim gambar. Ketuk Muat Ulang Kamera Live.');
+          return;
         }
+
+        const [vTrack] = stream.getVideoTracks();
+        if (vTrack) {
+          vTrack.onended = () => {
+            if (!cancelled) {
+              setCameraState('fallback');
+              setCameraMessage('Koneksi kamera terhenti. Ketuk Muat Ulang Kamera Live.');
+            }
+          };
+        }
+
+        setSourceSize({ width: video.videoWidth, height: video.videoHeight });
         setCameraState('live');
         setCameraMessage('');
       } catch (err) {
@@ -588,47 +725,52 @@ export function TimestampCameraDialog({
     }
   }, [open, clearCapturedSource]);
 
-  // Render live video preview OR captured image preview onto the full-screen canvas
+  // Render captured image preview onto the full-screen canvas
   useEffect(() => {
-    if (!open) return;
+    if (!open || !capturedSource) return;
 
-    if (capturedSource) {
-      const canvas = previewCanvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
 
-      const fullDims = computeTargetDimensions(capturedSource.width, capturedSource.height, config);
-      const previewScale = Math.min(1, 1280 / Math.max(fullDims.width, fullDims.height));
-      const pW = Math.max(160, Math.round(fullDims.width * previewScale));
-      const pH = Math.max(160, Math.round(fullDims.height * previewScale));
+    const fullDims = computeTargetDimensions(
+      capturedSource.width,
+      capturedSource.height,
+      config,
+      capturedSource.aspectRatioOverride
+    );
+    const previewScale = Math.min(1, 1280 / Math.max(fullDims.width, fullDims.height));
+    const pW = Math.max(160, Math.round(fullDims.width * previewScale));
+    const pH = Math.max(160, Math.round(fullDims.height * previewScale));
 
-      if (canvas.width !== pW || canvas.height !== pH) {
-        canvas.width = pW;
-        canvas.height = pH;
-      }
-
-      ctx.clearRect(0, 0, pW, pH);
-      drawCoverCroppedSource(
-        ctx,
-        capturedSource.drawable,
-        {
-          width: pW,
-          height: pH,
-          sx: fullDims.sx,
-          sy: fullDims.sy,
-          sw: fullDims.sw,
-          sh: fullDims.sh
-        },
-        false
-      );
-      renderTimestampOverlay(ctx, pW, pH, config, new Date(liveTick), {
-        miniMapSource: miniMapCanvas
-      });
-      return;
+    if (canvas.width !== pW || canvas.height !== pH) {
+      canvas.width = pW;
+      canvas.height = pH;
     }
 
-    if (cameraState !== 'live') return;
+    ctx.clearRect(0, 0, pW, pH);
+    drawCoverCroppedSource(
+      ctx,
+      capturedSource.drawable,
+      {
+        width: pW,
+        height: pH,
+        sx: fullDims.sx,
+        sy: fullDims.sy,
+        sw: fullDims.sw,
+        sh: fullDims.sh
+      },
+      false
+    );
+    renderTimestampOverlay(ctx, pW, pH, config, new Date(liveTick), {
+      miniMapSource: miniMapCanvas
+    });
+  }, [open, capturedSource, config, liveTick, miniMapCanvas]);
+
+  // Render live video preview onto the full-screen canvas without 500ms loop restarts
+  useEffect(() => {
+    if (!open || capturedSource || cameraState !== 'live') return;
 
     let rafId = 0;
     const renderLoop = () => {
@@ -669,7 +811,17 @@ export function TimestampCameraDialog({
         );
 
         const currentCfg = configRef.current;
-        const fullDims = computeTargetDimensions(effW, effH, currentCfg);
+        const stage = stageSizeRef.current;
+        const landscapeStageRatio =
+          isLandscapeRef.current &&
+          currentCfg.aspectRatio === 'source' &&
+          currentCfg.resolutionPreset !== 'custom' &&
+          stage.width > 0 &&
+          stage.height > 0
+            ? stage.width / stage.height
+            : null;
+
+        const fullDims = computeTargetDimensions(effW, effH, currentCfg, landscapeStageRatio);
         const maxPreviewEdge = isNative ? 800 : 1080;
         const previewScale = Math.min(1, maxPreviewEdge / Math.max(fullDims.width, fullDims.height));
         const pW = Math.max(160, Math.round(fullDims.width * previewScale));
@@ -705,16 +857,38 @@ export function TimestampCameraDialog({
 
     rafId = window.requestAnimationFrame(renderLoop);
     return () => window.cancelAnimationFrame(rafId);
-  }, [open, cameraState, capturedSource, config, liveTick, miniMapCanvas]);
+  }, [open, cameraState, capturedSource, isNative]);
+
+  const activeAspectOverride = useMemo(() => {
+    if (capturedSource) return capturedSource.aspectRatioOverride ?? null;
+    if (
+      isLandscapeLayout &&
+      config.aspectRatio === 'source' &&
+      config.resolutionPreset !== 'custom' &&
+      stageSize.width > 0 &&
+      stageSize.height > 0
+    ) {
+      return stageSize.width / stageSize.height;
+    }
+    return null;
+  }, [
+    capturedSource,
+    config.aspectRatio,
+    config.resolutionPreset,
+    isLandscapeLayout,
+    stageSize.height,
+    stageSize.width
+  ]);
 
   const outputDims = useMemo(
     () =>
       computeTargetDimensions(
         capturedSource?.width ?? sourceSize.width,
         capturedSource?.height ?? sourceSize.height,
-        config
+        config,
+        activeAspectOverride
       ),
-    [capturedSource, config, sourceSize]
+    [activeAspectOverride, capturedSource, config, sourceSize]
   );
 
   const hasValidCoords = isValidCoordinatePair(config.latitude, config.longitude);
@@ -766,13 +940,23 @@ export function TimestampCameraDialog({
       flip180
     );
 
+    const capturedAspectOverride =
+      isLandscapeLayout &&
+      config.aspectRatio === 'source' &&
+      config.resolutionPreset !== 'custom' &&
+      stageSizeRef.current.width > 0 &&
+      stageSizeRef.current.height > 0
+        ? stageSizeRef.current.width / stageSizeRef.current.height
+        : null;
+
     setIsEditingFromHistory(false);
     setConfig((prev) => (prev.clockMode === 'live' ? prev : { ...prev, clockMode: 'live' }));
     setSourceSize({ width: oriented.width, height: oriented.height });
     setCapturedSource({
       drawable: rawCanvas,
       width: oriented.width,
-      height: oriented.height
+      height: oriented.height,
+      aspectRatioOverride: capturedAspectOverride
     });
   }
 
@@ -784,7 +968,12 @@ export function TimestampCameraDialog({
     if (!capturedSource) {
       throw new Error('Belum ada foto yang diambil.');
     }
-    const dims = computeTargetDimensions(capturedSource.width, capturedSource.height, config);
+    const dims = computeTargetDimensions(
+      capturedSource.width,
+      capturedSource.height,
+      config,
+      capturedSource.aspectRatioOverride
+    );
     const rawCanvas = document.createElement('canvas');
     rawCanvas.width = dims.width;
     rawCanvas.height = dims.height;
@@ -1286,7 +1475,7 @@ export function TimestampCameraDialog({
       >
         {/* Main Full-Bleed Camera & Preview Stage */}
         <div className="ts-stage-full">
-          <video ref={videoRef} className="visually-hidden" playsInline muted />
+          <video ref={videoRef} className="ts-source-video" playsInline muted autoPlay />
           <input
             ref={galleryPickerInputRef}
             type="file"
@@ -1297,7 +1486,7 @@ export function TimestampCameraDialog({
           />
 
           {capturedSource || cameraState === 'live' ? (
-            <div className="ts-canvas-frame">
+            <div ref={canvasFrameRef} className="ts-canvas-frame">
               <canvas
                 ref={previewCanvasRef}
                 className="ts-full-canvas"

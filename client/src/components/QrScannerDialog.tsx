@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
-import { Camera, ImagePlus, RefreshCw, ScanLine, X } from 'lucide-react';
+import { Camera, ImagePlus, RefreshCw, ScanLine, X, Zap } from 'lucide-react';
 import { parseJoinQrPayload, type ParsedJoinQrPayload } from '../lib/format';
 
 interface QrScannerDialogProps {
@@ -15,19 +15,21 @@ interface BarcodeDetectorLike {
 
 declare global {
   interface Window {
-    BarcodeDetector?: new (options?: { formats?: string[] }) => BarcodeDetectorLike;
+    BarcodeDetector?: (new (options?: { formats?: string[] }) => BarcodeDetectorLike) & {
+      getSupportedFormats?: () => Promise<string[]>;
+    };
   }
 }
 
 async function detectWithTimeout(
   detector: BarcodeDetectorLike,
-  canvas: HTMLCanvasElement,
-  timeoutMs = 120
+  source: ImageBitmapSource,
+  timeoutMs = 90
 ): Promise<{ ok: boolean; value: string | null }> {
   let timer: number | null = null;
   try {
     const results = await Promise.race([
-      detector.detect(canvas),
+      detector.detect(source),
       new Promise<never>((_, reject) => {
         timer = window.setTimeout(() => reject(new Error('BarcodeDetector timeout')), timeoutMs);
       })
@@ -41,12 +43,34 @@ async function detectWithTimeout(
   }
 }
 
+function stretchImageDataContrast(data: Uint8ClampedArray): void {
+  let minL = 255;
+  let maxL = 0;
+  for (let i = 0; i < data.length; i += 16) {
+    const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+    if (lum < minL) minL = lum;
+    if (lum > maxL) maxL = lum;
+  }
+  const span = maxL - minL;
+  if (span < 12 || (minL < 16 && maxL > 240)) return;
+  const scale = 255 / span;
+  for (let i = 0; i < data.length; i += 4) {
+    const r = Math.min(255, Math.max(0, Math.round((data[i] - minL) * scale)));
+    const g = Math.min(255, Math.max(0, Math.round((data[i + 1] - minL) * scale)));
+    const b = Math.min(255, Math.max(0, Math.round((data[i + 2] - minL) * scale)));
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+  }
+}
+
 async function decodeQrFromCanvas(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
   detector: BarcodeDetectorLike | null,
   attemptBoth = true,
-  onDetectorFailed?: () => void
+  onDetectorFailed?: () => void,
+  withContrastFallback = false
 ): Promise<string | null> {
   if (detector) {
     const detected = await detectWithTimeout(detector, canvas);
@@ -58,7 +82,58 @@ async function decodeQrFromCanvas(
   const code = jsQR(imageData.data, imageData.width, imageData.height, {
     inversionAttempts: attemptBoth ? 'attemptBoth' : 'dontInvert'
   });
-  return code?.data?.trim() || null;
+  if (code?.data?.trim()) return code.data.trim();
+
+  if (withContrastFallback) {
+    stretchImageDataContrast(imageData.data);
+    const boosted = jsQR(imageData.data, imageData.width, imageData.height, {
+      inversionAttempts: 'dontInvert'
+    });
+    if (boosted?.data?.trim()) return boosted.data.trim();
+  }
+
+  return null;
+}
+
+function waitForScannerVideoReady(video: HTMLVideoElement, timeoutMs = 2000): Promise<boolean> {
+  if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+    return Promise.resolve(true);
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let rafId = 0;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      video.removeEventListener('loadeddata', check);
+      video.removeEventListener('canplay', check);
+      video.removeEventListener('playing', check);
+      resolve(ok);
+    };
+    const check = () => {
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        finish(true);
+      }
+    };
+    const poll = () => {
+      if (settled) return;
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        finish(true);
+        return;
+      }
+      rafId = window.requestAnimationFrame(poll);
+    };
+    video.addEventListener('loadeddata', check);
+    video.addEventListener('canplay', check);
+    video.addEventListener('playing', check);
+    rafId = window.requestAnimationFrame(poll);
+    const timer = window.setTimeout(
+      () => finish(video.videoWidth > 0 && video.videoHeight > 0),
+      timeoutMs
+    );
+  });
 }
 
 export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogProps) {
@@ -77,6 +152,8 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [retryTick, setRetryTick] = useState(0);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
 
   function stopCameraStream() {
     const stream = streamRef.current;
@@ -88,6 +165,22 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
     }
     if (videoRef.current) {
       videoRef.current.srcObject = null;
+    }
+    setTorchSupported(false);
+    setTorchOn(false);
+  }
+
+  async function toggleTorch() {
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track || typeof track.applyConstraints !== 'function') return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet]
+      });
+      setTorchOn(next);
+    } catch {
+      // Ignore if torch constraint is rejected by device
     }
   }
 
@@ -110,14 +203,21 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
 
     let cancelled = false;
     let scanTimer: number | null = null;
-    let scanningFrame = false;
+    let handledResult = false;
+    let detectorFailures = 0;
 
-    let detector: BarcodeDetectorLike | null =
-      typeof window !== 'undefined' && typeof window.BarcodeDetector === 'function'
-        ? new window.BarcodeDetector({ formats: ['qr_code'] })
-        : null;
-    const disableDetector = () => {
-      detector = null;
+    let detector: BarcodeDetectorLike | null = null;
+    const initDetector = async () => {
+      if (typeof window === 'undefined' || typeof window.BarcodeDetector !== 'function') return;
+      try {
+        if (typeof window.BarcodeDetector.getSupportedFormats === 'function') {
+          const formats = await window.BarcodeDetector.getSupportedFormats();
+          if (!formats.includes('qr_code')) return;
+        }
+        detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      } catch {
+        detector = null;
+      }
     };
 
     if (!canvasRef.current) {
@@ -140,90 +240,178 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
 
       setCameraState('starting');
       setStatusMessage('Mengaktifkan kamera belakang...');
+      await initDetector();
+      if (cancelled) return;
+
+      const acquireStream = async (): Promise<MediaStream> => {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1280 },
+              height: { ideal: 720 }
+            },
+            audio: false
+          });
+        } catch (firstErr) {
+          if (firstErr instanceof DOMException && firstErr.name === 'NotAllowedError') {
+            throw firstErr;
+          }
+          try {
+            return await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: 'environment' } },
+              audio: false
+            });
+          } catch {
+            return await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false
+            });
+          }
+        }
+      };
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 }
-          },
-          audio: false
-        });
+        const stream = await acquireStream();
 
         if (cancelled) {
           for (const track of stream.getTracks()) track.stop();
           return;
         }
 
-        const [videoTrack] = stream.getVideoTracks();
-        if (videoTrack && typeof videoTrack.applyConstraints === 'function') {
-          try {
-            await videoTrack.applyConstraints({
-              advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet]
-            });
-          } catch {
-            // Device does not expose manual continuous focus constraint
-          }
-        }
-
         streamRef.current = stream;
         const video = videoRef.current;
         if (!video) return;
         video.srcObject = stream;
-        await video.play();
-
+        try {
+          await video.play();
+        } catch {
+          // autoPlay starts playback once metadata arrives
+        }
+        await waitForScannerVideoReady(video, 2000);
         if (cancelled) return;
+
+        const [videoTrack] = stream.getVideoTracks();
+        if (videoTrack) {
+          try {
+            const caps =
+              typeof videoTrack.getCapabilities === 'function'
+                ? (videoTrack.getCapabilities() as MediaTrackCapabilities & { torch?: boolean })
+                : undefined;
+            if (caps?.torch) {
+              setTorchSupported(true);
+            }
+          } catch {
+            // Capabilities unavailable
+          }
+          if (typeof videoTrack.applyConstraints === 'function') {
+            try {
+              await videoTrack.applyConstraints({
+                advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet]
+              });
+            } catch {
+              // Device does not expose manual continuous focus constraint
+            }
+          }
+        }
+
         setCameraState('live');
         setStatusMessage('Arahkan kotak ke QR Code di layar perangkat lain');
 
-        scanTimer = window.setInterval(async () => {
-          if (cancelled || scanningFrame) return;
+        let tick = 0;
+        const scheduleNext = (delayMs: number) => {
+          if (cancelled || handledResult) return;
+          scanTimer = window.setTimeout(() => {
+            void scanOneTick();
+          }, delayMs);
+        };
+
+        const scanOneTick = async () => {
+          if (cancelled || handledResult) return;
           const v = videoRef.current;
           const canvas = canvasRef.current;
-          if (!v || !canvas || v.readyState < 2 || v.videoWidth === 0) return;
+          if (!v || !canvas || v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) {
+            scheduleNext(80);
+            return;
+          }
 
-          scanningFrame = true;
+          let raw: string | null = null;
           try {
-            const ctx = canvas.getContext('2d', { willReadFrequently: true });
-            if (!ctx) return;
-
-            // Pass 1: Center 68% square ROI crop matching the reticle for sharp screen QR decoding
-            const minSide = Math.min(v.videoWidth, v.videoHeight);
-            const cropSize = Math.max(1, Math.round(minSide * 0.68));
-            const cropX = Math.max(0, Math.round((v.videoWidth - cropSize) / 2));
-            const cropY = Math.max(0, Math.round((v.videoHeight - cropSize) / 2));
-            const roiDim = Math.min(720, cropSize);
-            canvas.width = roiDim;
-            canvas.height = roiDim;
-            ctx.drawImage(v, cropX, cropY, cropSize, cropSize, 0, 0, roiDim, roiDim);
-
-            let raw = await decodeQrFromCanvas(canvas, ctx, detector, true, disableDetector);
-
-            // Pass 2: Full frame fallback when QR fills more or sits slightly off-center
-            if (!raw) {
-              const maxDim = 960;
-              const scale = Math.min(1, maxDim / Math.max(v.videoWidth, v.videoHeight));
-              canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
-              canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
-              ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-              raw = await decodeQrFromCanvas(canvas, ctx, detector, true, disableDetector);
+            // Fast hardware-accelerated pass directly on the live video element when available
+            if (detector) {
+              const detected = await detectWithTimeout(detector, v, 80);
+              if (detected.value) {
+                raw = detected.value;
+              } else if (!detected.ok) {
+                detectorFailures += 1;
+                if (detectorFailures >= 2) {
+                  detector = null;
+                }
+              }
             }
 
-            if (!raw) return;
+            if (!raw) {
+              const ctx = canvas.getContext('2d', { willReadFrequently: true });
+              if (ctx) {
+                if (tick % 2 === 0) {
+                  // Center 76% square ROI matching the reticle, scaled to 400px to reduce OLED Moiré & CPU
+                  const minSide = Math.min(v.videoWidth, v.videoHeight);
+                  const cropSize = Math.max(1, Math.round(minSide * 0.76));
+                  const cropX = Math.max(0, Math.round((v.videoWidth - cropSize) / 2));
+                  const cropY = Math.max(0, Math.round((v.videoHeight - cropSize) / 2));
+                  const roiDim = Math.min(400, cropSize);
+                  canvas.width = roiDim;
+                  canvas.height = roiDim;
+                  ctx.drawImage(v, cropX, cropY, cropSize, cropSize, 0, 0, roiDim, roiDim);
 
-            const parsed = parseJoinQrPayload(raw);
-            if (parsed) {
-              stopCameraStream();
-              onScannedRef.current(parsed);
-              onCloseRef.current();
-            } else {
+                  raw = await decodeQrFromCanvas(
+                    canvas,
+                    ctx,
+                    null,
+                    tick % 4 === 0,
+                    undefined,
+                    tick % 4 === 2
+                  );
+                } else {
+                  // Alternating compact full-frame pass for close/large or off-center QRs
+                  const maxDim = 480;
+                  const scale = Math.min(1, maxDim / Math.max(v.videoWidth, v.videoHeight));
+                  canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
+                  canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
+                  ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+
+                  raw = await decodeQrFromCanvas(
+                    canvas,
+                    ctx,
+                    null,
+                    tick % 6 === 1,
+                    undefined,
+                    false
+                  );
+                }
+              }
+            }
+
+            tick += 1;
+            if (raw && !cancelled && !handledResult) {
+              const parsed = parseJoinQrPayload(raw);
+              if (parsed) {
+                handledResult = true;
+                stopCameraStream();
+                onScannedRef.current(parsed);
+                onCloseRef.current();
+                return;
+              }
               setErrorMessage('QR terbaca, namun bukan alamat/kode ruang HayyanDrop yang valid.');
             }
           } finally {
-            scanningFrame = false;
+            if (!cancelled && !handledResult) {
+              scheduleNext(45);
+            }
           }
-        }, 160);
+        };
+
+        scheduleNext(30);
       } catch (err) {
         if (cancelled) return;
         setCameraState('fallback');
@@ -239,7 +427,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
 
     return () => {
       cancelled = true;
-      if (scanTimer !== null) window.clearInterval(scanTimer);
+      if (scanTimer !== null) window.clearTimeout(scanTimer);
       stopCameraStream();
     };
   }, [open, retryTick]);
@@ -291,26 +479,26 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
           ? new window.BarcodeDetector({ formats: ['qr_code'] })
           : null;
 
-      // Pass 1: Full frame up to 1600px
-      const maxDim = 1600;
+      // Pass 1: Full frame up to 1200px
+      const maxDim = 1200;
       const scale = Math.min(1, maxDim / Math.max(srcWidth, srcHeight));
       canvas.width = Math.max(1, Math.round(srcWidth * scale));
       canvas.height = Math.max(1, Math.round(srcHeight * scale));
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
 
-      let raw = await decodeQrFromCanvas(canvas, ctx, detector, true);
+      let raw = await decodeQrFromCanvas(canvas, ctx, detector, true, undefined, true);
 
-      // Pass 2: Center 62% crop at high detail if QR was small inside frame
+      // Pass 2: Center 64% crop at high detail if QR was small inside frame
       if (!raw) {
-        const cropW = Math.max(1, Math.round(srcWidth * 0.62));
-        const cropH = Math.max(1, Math.round(srcHeight * 0.62));
+        const cropW = Math.max(1, Math.round(srcWidth * 0.64));
+        const cropH = Math.max(1, Math.round(srcHeight * 0.64));
         const cropX = Math.round((srcWidth - cropW) / 2);
         const cropY = Math.round((srcHeight - cropH) / 2);
-        const cropScale = Math.min(1, 1400 / Math.max(cropW, cropH));
+        const cropScale = Math.min(1, 900 / Math.max(cropW, cropH));
         canvas.width = Math.max(1, Math.round(cropW * cropScale));
         canvas.height = Math.max(1, Math.round(cropH * cropScale));
         ctx.drawImage(source, cropX, cropY, cropW, cropH, 0, 0, canvas.width, canvas.height);
-        raw = await decodeQrFromCanvas(canvas, ctx, detector, true);
+        raw = await decodeQrFromCanvas(canvas, ctx, detector, true, undefined, true);
       }
 
       if (!raw) {
@@ -444,6 +632,18 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
           <ImagePlus size={15} aria-hidden="true" />
           Galeri
         </button>
+        {torchSupported && cameraState === 'live' && (
+          <button
+            type="button"
+            className={`btn btn-icon ${torchOn ? 'btn-primary' : ''}`}
+            onClick={() => void toggleTorch()}
+            aria-pressed={torchOn}
+            aria-label={torchOn ? 'Matikan lampu senter' : 'Nyalakan lampu senter'}
+            title={torchOn ? 'Matikan lampu senter' : 'Nyalakan lampu senter'}
+          >
+            <Zap size={15} aria-hidden="true" />
+          </button>
+        )}
         {cameraState === 'fallback' && (
           <button
             type="button"
