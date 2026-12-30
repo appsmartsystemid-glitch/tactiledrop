@@ -547,6 +547,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
         <button
           type="button"
           className="btn btn-icon"
+          autoFocus
           onClick={() => {
             stopCameraStream();
             onClose();
@@ -602,7 +603,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
         type="file"
         accept="image/*"
         capture="environment"
-        className="visually-hidden"
+        hidden
         onChange={handleImagePicked}
         aria-label="Ambil foto QR menggunakan kamera HP"
       />
@@ -610,7 +611,7 @@ export function QrScannerDialog({ open, onClose, onScanned }: QrScannerDialogPro
         ref={galleryInputRef}
         type="file"
         accept="image/*"
-        className="visually-hidden"
+        hidden
         onChange={handleImagePicked}
         aria-label="Pilih foto QR dari galeri"
       />

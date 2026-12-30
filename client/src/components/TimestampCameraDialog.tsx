@@ -774,85 +774,89 @@ export function TimestampCameraDialog({
 
     let rafId = 0;
     const renderLoop = () => {
+      rafId = window.requestAnimationFrame(renderLoop);
       const video = videoRef.current;
       const canvas = previewCanvasRef.current;
       if (video && canvas && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
-        const vw = video.videoWidth;
-        const vh = video.videoHeight;
-        const rot = rotationRef.current;
-        const currentFacing = facingModeRef.current;
-        const mirrorLivePreview = currentFacing === 'user';
-        const flip180 = shouldFlipCamera180(isNative, currentFacing, rot);
+        try {
+          const vw = video.videoWidth;
+          const vh = video.videoHeight;
+          const rot = rotationRef.current;
+          const currentFacing = facingModeRef.current;
+          const mirrorLivePreview = currentFacing === 'user';
+          const flip180 = shouldFlipCamera180(isNative, currentFacing, rot);
 
-        let drawSource: CanvasImageSource = video;
-        let effW = vw;
-        let effH = vh;
-        let mirrorInCover = mirrorLivePreview;
+          let drawSource: CanvasImageSource = video;
+          let effW = vw;
+          let effH = vh;
+          let mirrorInCover = mirrorLivePreview;
 
-        if (rot !== 0 || flip180) {
-          if (!orientedCanvasRef.current) {
-            orientedCanvasRef.current = document.createElement('canvas');
+          if (rot !== 0 || flip180) {
+            if (!orientedCanvasRef.current) {
+              orientedCanvasRef.current = document.createElement('canvas');
+            }
+            const oriented = drawOrientedVideoFrame(
+              orientedCanvasRef.current,
+              video,
+              rot,
+              mirrorLivePreview,
+              flip180
+            );
+            drawSource = orientedCanvasRef.current;
+            effW = oriented.width;
+            effH = oriented.height;
+            mirrorInCover = false;
           }
-          const oriented = drawOrientedVideoFrame(
-            orientedCanvasRef.current,
-            video,
-            rot,
-            mirrorLivePreview,
-            flip180
+
+          setSourceSize((prev) =>
+            prev.width === effW && prev.height === effH ? prev : { width: effW, height: effH }
           );
-          drawSource = orientedCanvasRef.current;
-          effW = oriented.width;
-          effH = oriented.height;
-          mirrorInCover = false;
-        }
 
-        setSourceSize((prev) =>
-          prev.width === effW && prev.height === effH ? prev : { width: effW, height: effH }
-        );
+          const currentCfg = configRef.current;
+          const stage = stageSizeRef.current;
+          const landscapeStageRatio =
+            isLandscapeRef.current &&
+            currentCfg.aspectRatio === 'source' &&
+            currentCfg.resolutionPreset !== 'custom' &&
+            stage.width > 0 &&
+            stage.height > 0
+              ? stage.width / stage.height
+              : null;
 
-        const currentCfg = configRef.current;
-        const stage = stageSizeRef.current;
-        const landscapeStageRatio =
-          isLandscapeRef.current &&
-          currentCfg.aspectRatio === 'source' &&
-          currentCfg.resolutionPreset !== 'custom' &&
-          stage.width > 0 &&
-          stage.height > 0
-            ? stage.width / stage.height
-            : null;
+          const fullDims = computeTargetDimensions(effW, effH, currentCfg, landscapeStageRatio);
+          const maxPreviewEdge = isNative ? 800 : 1080;
+          const previewScale = Math.min(1, maxPreviewEdge / Math.max(fullDims.width, fullDims.height));
+          const pW = Math.max(160, Math.round(fullDims.width * previewScale));
+          const pH = Math.max(160, Math.round(fullDims.height * previewScale));
 
-        const fullDims = computeTargetDimensions(effW, effH, currentCfg, landscapeStageRatio);
-        const maxPreviewEdge = isNative ? 800 : 1080;
-        const previewScale = Math.min(1, maxPreviewEdge / Math.max(fullDims.width, fullDims.height));
-        const pW = Math.max(160, Math.round(fullDims.width * previewScale));
-        const pH = Math.max(160, Math.round(fullDims.height * previewScale));
+          if (canvas.width !== pW || canvas.height !== pH) {
+            canvas.width = pW;
+            canvas.height = pH;
+          }
 
-        if (canvas.width !== pW || canvas.height !== pH) {
-          canvas.width = pW;
-          canvas.height = pH;
-        }
-
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          drawCoverCroppedSource(
-            ctx,
-            drawSource,
-            {
-              width: pW,
-              height: pH,
-              sx: fullDims.sx,
-              sy: fullDims.sy,
-              sw: fullDims.sw,
-              sh: fullDims.sh
-            },
-            mirrorInCover
-          );
-          renderTimestampOverlay(ctx, pW, pH, currentCfg, new Date(), {
-            miniMapSource: miniMapRef.current
-          });
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            drawCoverCroppedSource(
+              ctx,
+              drawSource,
+              {
+                width: pW,
+                height: pH,
+                sx: fullDims.sx,
+                sy: fullDims.sy,
+                sw: fullDims.sw,
+                sh: fullDims.sh
+              },
+              mirrorInCover
+            );
+            renderTimestampOverlay(ctx, pW, pH, currentCfg, new Date(), {
+              miniMapSource: miniMapRef.current
+            });
+          }
+        } catch {
+          // Keep live loop running if a single frame fails
         }
       }
-      rafId = window.requestAnimationFrame(renderLoop);
     };
 
     rafId = window.requestAnimationFrame(renderLoop);
@@ -1480,7 +1484,7 @@ export function TimestampCameraDialog({
             ref={galleryPickerInputRef}
             type="file"
             accept="image/*"
-            className="visually-hidden"
+            hidden
             aria-label="Pilih foto dari galeri HP"
             onChange={(e) => void handleImportPhoneGalleryFile(e)}
           />
@@ -1520,6 +1524,7 @@ export function TimestampCameraDialog({
               <button
                 type="button"
                 className="ts-hud-btn"
+                autoFocus
                 onClick={onClose}
                 aria-label="Tutup kamera timestamp"
               >
